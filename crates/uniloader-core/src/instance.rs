@@ -205,7 +205,8 @@ pub struct Library {
     pub instance_dirs: Vec<PathBuf>,
     #[serde(default)]
     pub curseforge_api_key: Option<String>,
-    /// Azure app (client) id used for Microsoft sign-in.
+    /// The user's own Azure app (client) id for Microsoft sign-in. None
+    /// uses UniLoader's built-in id.
     #[serde(default)]
     pub msa_client_id: Option<String>,
     #[serde(default)]
@@ -402,6 +403,16 @@ impl Default for Prefs {
 }
 
 impl Library {
+    /// The Azure app id to sign in with: the user's own, or UniLoader's.
+    pub fn client_id(&self) -> String {
+        self.msa_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(crate::launch::auth::DEFAULT_CLIENT_ID)
+            .to_string()
+    }
+
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut lib: Library = if path.exists() { read_json(&path)? } else { Library::default() };
         lib.path = path;

@@ -97,17 +97,13 @@ installs Fabric, Quilt, Forge or NeoForge, and starts Minecraft with your
 account. Shared game files live in `%APPDATA%\UniLoader\game`; each
 instance folder is its own game directory (mods, configs, saves).
 
-Microsoft only lets approved apps sign in to Minecraft, so you need your own
-app id once:
-
-1. In the Azure portal, go to **App registrations → New registration**.
-   Choose "Personal Microsoft accounts only". Under **Authentication**, add a
-   **Mobile and desktop applications** platform with the redirect URI
-   `https://login.microsoftonline.com/common/oauth2/nativeclient`, and turn on
-   "Allow public client flows". Copy the **Application (client) ID**.
-2. Ask Mojang to allow that id for the Minecraft API using their review form
-   (<https://aka.ms/mce-reviewappid>). Approval can take a while.
-3. Paste the id into UniLoader → Settings → Account, and sign in.
+To play, click **Sign in with Microsoft** (Settings → Account, or just press
+Play) and sign in with the account that owns Minecraft: Java Edition. Nothing
+else to set up: UniLoader ships with its own Mojang-registered Azure app id.
+Developers who want to use their own approved app can set its id under
+Settings → Account → Advanced (it needs the redirect URI
+`https://login.microsoftonline.com/common/oauth2/nativeclient`, personal
+Microsoft accounts, and public client flows turned on).
 
 Signing in opens a window with Microsoft's own sign-in page, like the official
 launcher (it uses Edge WebView2, which is built into Windows 10 and 11). If that

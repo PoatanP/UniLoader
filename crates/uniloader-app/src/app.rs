@@ -503,12 +503,7 @@ impl App {
     }
 
     fn play(&mut self, ctx: &egui::Context, idx: usize) {
-        let Some(client_id) = self.library.msa_client_id.clone().filter(|c| !c.trim().is_empty()) else {
-            self.error("Set up Microsoft sign-in in Settings before playing.");
-            self.settings_open = true;
-            self.settings_tab = SettingsTab::Account;
-            return;
-        };
+        let client_id = self.library.client_id();
         let Some(acc) = self.accounts.active().cloned() else {
             // Go straight to the Microsoft sign-in window.
             self.settings_open = true;
@@ -3235,26 +3230,6 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            ui.label(t::bold("Azure app id", 14.0));
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings_client_id)
-                        .desired_width(360.0)
-                        .margin(Margin::symmetric(12, 9)),
-                );
-                if t::secondary(ui, "Save", true).clicked() {
-                    let c = self.settings_client_id.trim().to_string();
-                    self.library.msa_client_id = (!c.is_empty()).then_some(c);
-                    self.save_library();
-                }
-            });
-            ui.label(
-                RichText::new(
-                    "Microsoft only lets approved apps sign in to Minecraft. The README explains how to get an id.",
-                )
-                .color(t::FAINT())
-                .size(12.0),
-            );
             ui.add_space(6.0);
             if let Some(dc) = &self.device_code {
                 t::card_with(ui, t::BRAND_BG(), |ui| {
@@ -3268,14 +3243,34 @@ impl App {
                     ui.hyperlink(&dc.verification_uri);
                     ui.label(RichText::new("Waiting for you to finish signing in…").color(t::TEXT()));
                 });
-            } else if t::primary(ui, "Sign in with Microsoft", 38.0, !self.settings_client_id.trim().is_empty())
-                .clicked()
-            {
-                let client_id = self.settings_client_id.trim().to_string();
-                self.library.msa_client_id = Some(client_id.clone());
-                self.save_library();
+            } else if t::primary(ui, "Sign in with Microsoft", 38.0, true).clicked() {
                 self.start_sign_in(ctx);
             }
+            ui.add_space(10.0);
+            egui::CollapsingHeader::new(RichText::new("Advanced: use your own Azure app id").color(t::SECONDARY()))
+                .id_salt("own-azure-id")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings_client_id)
+                                .hint_text("Leave empty to use UniLoader's")
+                                .desired_width(360.0)
+                                .margin(Margin::symmetric(12, 9)),
+                        );
+                        if t::secondary(ui, "Save", true).clicked() {
+                            let c = self.settings_client_id.trim().to_string();
+                            self.library.msa_client_id = (!c.is_empty()).then_some(c);
+                            self.save_library();
+                        }
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Only for developers with their own Mojang-approved app. Most people never need this.",
+                        )
+                        .color(t::FAINT())
+                        .size(12.0),
+                    );
+                });
         });
     }
 
@@ -3283,7 +3278,7 @@ impl App {
     /// the official launcher. Falls back to a code shown in the app when the
     /// window can't open (no WebView2, or not on Windows).
     fn start_sign_in(&mut self, ctx: &egui::Context) {
-        let Some(client_id) = self.library.msa_client_id.clone().filter(|c| !c.trim().is_empty()) else { return };
+        let client_id = self.library.client_id();
         self.jobs.spawn(ctx, "Signing in…", move |r| {
             let req = auth::begin_login(&client_id);
             match sign_in_window(&req.url) {

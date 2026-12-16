@@ -17,7 +17,7 @@ First release.
 
 ### Playing
 - Launches Minecraft itself: downloads Java from Mojang, installs Fabric, Quilt, Forge or NeoForge.
-- Microsoft sign-in in a window with Microsoft's own page (WebView2), with a sign-in code as fallback.
+- Microsoft sign-in in a window with Microsoft's own page (WebView2), with a sign-in code as fallback. UniLoader ships its own Azure app id, so there is nothing to set up.
 - Reuses libraries and assets other launchers already downloaded.
 
 ### Customization

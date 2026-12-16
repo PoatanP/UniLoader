@@ -12,6 +12,10 @@ use serde_json::json;
 use crate::error::{read_json, write_json, Error, Result};
 use crate::http::client;
 
+/// UniLoader's own Azure app (client) id. It's public by design: every
+/// launcher ships its id. Users can still set their own in Settings.
+pub const DEFAULT_CLIENT_ID: &str = "cb1f9fae-2719-45a7-a232-88dd8010cf59";
+
 const MS_BASE: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const SCOPE: &str = "XboxLive.signin offline_access";
 
@@ -256,7 +260,7 @@ fn minecraft_login(ms_token: &str, refresh_token: String) -> Result<Account> {
         .send()?;
     if resp.status().as_u16() == 403 {
         return Err(Error::Other(
-            "Minecraft refused this app id. New Azure apps must be approved by Mojang before they can sign in (see README).".into(),
+            "Minecraft didn't accept UniLoader's sign-in yet: Mojang still has to approve the app. Your Microsoft account is fine; try again later.".into(),
         ));
     }
     let mc: McLogin = resp.error_for_status()?.json()?;
