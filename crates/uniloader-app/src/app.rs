@@ -3289,7 +3289,9 @@ impl App {
                         Err(e) => Outcome::Error(e.to_string()),
                     };
                 }
-                SignInWindow::Closed => return Outcome::Info("Sign-in cancelled.".into()),
+                SignInWindow::Closed => {
+                    return Outcome::Info("The sign-in window was closed before sign-in finished.".into())
+                }
                 SignInWindow::Unavailable => {}
             }
             let dc = match auth::start_device_code(&client_id) {
