@@ -24,8 +24,9 @@ premium tier, no accounts, no tracking. One small native executable.
   that the CurseForge app can import.
 - **Identify unknown jars** by hash/fingerprint so hand-added mods can be updated.
 - **Make it yours:** pick any accent color (color wheel, presets or hex) and an
-  optional background tint, and put a picture, GIF or MP4 (H.264) video behind
-  the app with adjustable opacity and blur.
+  optional background tint (each can be a two-color gradient), and put a
+  picture, GIF or MP4 (H.264) video behind the app with adjustable opacity,
+  blur and color inversion.
 - **Settings like the Modrinth App's:** Dark, Light and OLED themes; Java
   installations per major version (install from Mojang, detect what's already
   on the PC, or browse); default memory, Java arguments and window size;
@@ -53,11 +54,18 @@ Microsoft only lets approved apps sign in to Minecraft, so you need your own
 app id once:
 
 1. In the Azure portal, go to **App registrations → New registration**.
-   Choose "Personal Microsoft accounts only". Under **Authentication**, turn on
+   Choose "Personal Microsoft accounts only". Under **Authentication**, add a
+   **Mobile and desktop applications** platform with the redirect URI
+   `https://login.microsoftonline.com/common/oauth2/nativeclient`, and turn on
    "Allow public client flows". Copy the **Application (client) ID**.
 2. Ask Mojang to allow that id for the Minecraft API using their review form
    (<https://aka.ms/mce-reviewappid>). Approval can take a while.
-3. Paste the id into UniLoader → Settings → Microsoft account, and sign in.
+3. Paste the id into UniLoader → Settings → Account, and sign in.
+
+Signing in opens a window with Microsoft's own sign-in page, like the official
+launcher (it uses Edge WebView2, which is built into Windows 10 and 11). If that
+window can't open, UniLoader falls back to showing a code to enter at
+microsoft.com/link.
 
 Tokens are stored only on your PC in `%APPDATA%\UniLoader\accounts.json`.
 

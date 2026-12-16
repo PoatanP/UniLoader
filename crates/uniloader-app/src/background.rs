@@ -1,8 +1,14 @@
 //! Custom app background: a picture, an animated GIF or an MP4 (H.264)
-//! video. A worker thread decodes it, scales it down, blurs it and hands
-//! frames to the UI, which shows them behind everything else.
+//! video. A worker thread decodes it, scales it down, blurs (and optionally
+//! inverts) it and hands frames to the UI, which shows them behind
+//! everything else.
+//!
+//! Animations play against the clock: every frame carries its time, the UI
+//! shows whichever frame is due, and the worker skips the expensive work for
+//! frames that are already late, so a slow PC drops frames instead of
+//! playing in slow motion.
 
-use std::io::{BufReader, Read, Seek};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
@@ -17,75 +23,127 @@ pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
 pub const ANIM_EXTS: &[&str] = &["gif"];
 pub const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "mov"];
 
+/// How the frames are processed. Changing it restarts the worker.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    pub blur: f32,
+    pub invert: bool,
+}
+
 enum Msg {
+    /// A frame and the time (since the start of playback) it is due.
     Frame(ColorImage, Duration),
+    /// A picture that never changes.
+    Still(ColorImage),
     Error(String),
 }
 
 pub struct Background {
     path: PathBuf,
-    blur: f32,
+    look: Look,
     rx: Receiver<Msg>,
     stop: Arc<AtomicBool>,
     tex: Option<TextureHandle>,
-    pending: Option<(ColorImage, Duration)>,
-    due: Instant,
+    next: Option<(ColorImage, Duration)>,
+    /// Wall-clock instant that corresponds to playback time zero.
+    clock: Option<Instant>,
+    shown: Duration,
+    /// Frames put on screen so far (for diagnostics).
+    pub frames_shown: u64,
     pub error: Option<String>,
 }
 
 impl Background {
-    pub fn start(ctx: &egui::Context, path: &Path, blur: f32) -> Self {
-        let (tx, rx) = sync_channel(2);
-        let stop = Arc::new(AtomicBool::new(false));
-        let (p, s, c) = (path.to_path_buf(), stop.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let r = run(&p, blur, &tx, &s, &c);
-            if let Err(e) = r {
-                let _ = tx.send(Msg::Error(e));
-                c.request_repaint();
-            }
-        });
-        Self { path: path.to_path_buf(), blur, rx, stop, tex: None, pending: None, due: Instant::now(), error: None }
+    pub fn start(ctx: &egui::Context, path: &Path, look: Look) -> Self {
+        Self::start_at(ctx, path, look, Duration::ZERO)
     }
 
-    /// Switch to another file or blur, keeping the current frame on screen
-    /// until the new one is ready.
-    pub fn retarget(&mut self, ctx: &egui::Context, path: &Path, blur: f32) {
+    fn start_at(ctx: &egui::Context, path: &Path, look: Look, at: Duration) -> Self {
+        let (tx, rx) = sync_channel(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (p, s, c) = (path.to_path_buf(), stop.clone(), ctx.clone());
+        std::thread::Builder::new()
+            .name("background".into())
+            .spawn(move || {
+                let w = Worker { look, tx: &tx, stop: &s, ctx: &c, clock: None, start_at: at };
+                if let Err(e) = w.run(&p) {
+                    let _ = tx.send(Msg::Error(e));
+                    c.request_repaint();
+                }
+            })
+            .expect("spawn background thread");
+        Self {
+            path: path.to_path_buf(),
+            look,
+            rx,
+            stop,
+            tex: None,
+            next: None,
+            clock: None,
+            shown: Duration::ZERO,
+            frames_shown: 0,
+            error: None,
+        }
+    }
+
+    /// Switch to another file or look. For the same video, playback carries
+    /// on from where it was, and the current frame stays up until the new
+    /// one is ready.
+    pub fn retarget(&mut self, ctx: &egui::Context, path: &Path, look: Look) {
+        let at = if path == self.path { self.shown } else { Duration::ZERO };
         let tex = self.tex.take();
-        *self = Self::start(ctx, path, blur);
+        *self = Self::start_at(ctx, path, look, at);
         self.tex = tex;
     }
 
-    pub fn is(&self, path: &Path, blur: f32) -> bool {
-        self.path == path && (self.blur - blur).abs() < 0.01
+    pub fn is(&self, path: &Path, look: Look) -> bool {
+        self.path == path && self.look == look
     }
 
-    /// The frame to show now; moves animations along.
+    /// The frame to show now.
     pub fn texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
         let now = Instant::now();
-        if self.pending.is_none() {
-            match self.rx.try_recv() {
-                Ok(Msg::Frame(img, d)) => self.pending = Some((img, d)),
-                Ok(Msg::Error(e)) => self.error = Some(e),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
-            }
-        }
-        if now >= self.due {
-            if let Some((img, delay)) = self.pending.take() {
-                match &mut self.tex {
-                    Some(t) => t.set(img, TextureOptions::LINEAR),
-                    None => self.tex = Some(ctx.load_texture("uniloader-background", img, TextureOptions::LINEAR)),
-                }
-                // Animations keep the UI ticking; a still picture doesn't.
-                if delay < Duration::from_secs(3600) {
-                    self.due = now + delay;
+        let mut latest: Option<ColorImage> = None;
+        loop {
+            if self.next.is_none() {
+                match self.rx.try_recv() {
+                    Ok(Msg::Frame(img, pts)) => self.next = Some((img, pts)),
+                    Ok(Msg::Still(img)) => {
+                        latest = Some(img);
+                        continue;
+                    }
+                    Ok(Msg::Error(e)) => {
+                        self.error = Some(e);
+                        break;
+                    }
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
                 }
             }
+            let Some((_, pts)) = &self.next else { break };
+            let pts = *pts;
+            let clock = *self.clock.get_or_insert_with(|| now.checked_sub(pts).unwrap_or(now));
+            if clock + pts > now {
+                break;
+            }
+            // Due (or late): take it, and keep going in case later ones are due too.
+            let (img, pts) = self.next.take().expect("checked");
+            self.shown = pts;
+            latest = Some(img);
         }
-        if self.tex.is_some() && self.due > now {
-            ctx.request_repaint_after(self.due - now);
-        } else if self.tex.is_none() && self.error.is_none() {
-            ctx.request_repaint_after(Duration::from_millis(30));
+        if let Some(img) = latest {
+            self.frames_shown += 1;
+            match &mut self.tex {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => self.tex = Some(ctx.load_texture("uniloader-background", img, TextureOptions::LINEAR)),
+            }
+        }
+        match (&self.next, self.clock) {
+            (Some((_, pts)), Some(clock)) => ctx.request_repaint_after((clock + *pts).saturating_duration_since(now)),
+            _ if self.error.is_none() && (self.tex.is_none() || self.clock.is_some()) => {
+                // Waiting on the worker (first frame, or it's behind).
+                ctx.request_repaint_after(Duration::from_millis(15));
+            }
+            _ => {}
         }
         self.tex.as_ref()
     }
@@ -94,6 +152,8 @@ impl Background {
 impl Drop for Background {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Unblock a worker waiting on a full channel.
+        while self.rx.try_recv().is_ok() {}
     }
 }
 
@@ -101,92 +161,166 @@ fn ext(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-fn run(path: &Path, blur: f32, tx: &SyncSender<Msg>, stop: &AtomicBool, ctx: &egui::Context) -> Result<(), String> {
-    let e = ext(path);
-    let send = |img: RgbaImage, max: u32, delay: Duration| -> bool {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        let ok = tx.send(Msg::Frame(prepare(img, max, blur), delay)).is_ok();
-        ctx.request_repaint();
-        ok
-    };
-    if ANIM_EXTS.contains(&e.as_str()) {
-        run_gif(path, send)
-    } else if VIDEO_EXTS.contains(&e.as_str()) {
-        run_mp4(path, send)
-    } else {
-        let img = image::open(path).map_err(|e| format!("Couldn't open the background picture: {e}"))?;
-        send(img.into_rgba8(), 1920, Duration::MAX);
-        Ok(())
-    }
+struct Worker<'a> {
+    look: Look,
+    tx: &'a SyncSender<Msg>,
+    stop: &'a AtomicBool,
+    ctx: &'a egui::Context,
+    /// Our copy of the playback clock, to tell which frames are late.
+    clock: Option<Instant>,
+    /// Skip ahead to here (resuming after a settings change).
+    start_at: Duration,
 }
 
-fn run_gif(path: &Path, send: impl Fn(RgbaImage, u32, Duration) -> bool) -> Result<(), String> {
-    use image::AnimationDecoder;
-    loop {
-        let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the GIF: {e}"))?;
-        let dec = image::codecs::gif::GifDecoder::new(BufReader::new(file))
-            .map_err(|e| format!("Couldn't read the GIF: {e}"))?;
-        let mut n = 0;
-        for frame in dec.into_frames() {
-            let frame = frame.map_err(|e| format!("Couldn't read the GIF: {e}"))?;
-            let (num, den) = frame.delay().numer_denom_ms();
-            let ms = (num as f64 / den.max(1) as f64).max(20.0);
-            if !send(frame.into_buffer(), 1280, Duration::from_secs_f64(ms / 1000.0)) {
+/// What to do with a decoded frame.
+enum Plan {
+    Show,
+    Skip,
+    Stop,
+}
+
+impl Worker<'_> {
+    fn run(mut self, path: &Path) -> Result<(), String> {
+        let e = ext(path);
+        if ANIM_EXTS.contains(&e.as_str()) {
+            self.start_at = Duration::ZERO;
+            self.run_gif(path)
+        } else if VIDEO_EXTS.contains(&e.as_str()) {
+            self.run_mp4(path)
+        } else {
+            let img = image::open(path).map_err(|e| format!("Couldn't open the background picture: {e}"))?;
+            let img = prepare(img.into_rgba8(), 1920, self.look);
+            let _ = self.tx.send(Msg::Still(img));
+            self.ctx.request_repaint();
+            Ok(())
+        }
+    }
+
+    /// Decide whether a frame due at `pts` is worth converting.
+    fn plan(&mut self, pts: Duration) -> Plan {
+        if self.stop.load(Ordering::Relaxed) {
+            return Plan::Stop;
+        }
+        if pts < self.start_at {
+            return Plan::Skip;
+        }
+        let now = Instant::now();
+        let clock = *self.clock.get_or_insert_with(|| now.checked_sub(pts).unwrap_or(now));
+        // More than ~2 frames late: the UI would skip it anyway.
+        if clock + pts + Duration::from_millis(70) < now {
+            Plan::Skip
+        } else {
+            Plan::Show
+        }
+    }
+
+    fn send(&self, img: ColorImage, pts: Duration) -> bool {
+        let ok = self.tx.send(Msg::Frame(img, pts)).is_ok() && !self.stop.load(Ordering::Relaxed);
+        self.ctx.request_repaint();
+        ok
+    }
+
+    fn run_gif(mut self, path: &Path) -> Result<(), String> {
+        use image::AnimationDecoder;
+        let mut pts = Duration::ZERO;
+        loop {
+            let file = std::fs::File::open(path).map_err(|e| format!("Couldn't open the GIF: {e}"))?;
+            let dec = image::codecs::gif::GifDecoder::new(BufReader::new(file))
+                .map_err(|e| format!("Couldn't read the GIF: {e}"))?;
+            let mut frames = dec.into_frames().peekable();
+            let first = frames.next().transpose().map_err(|e| format!("Couldn't read the GIF: {e}"))?;
+            let Some(first) = first else { return Err("The GIF has no frames.".into()) };
+            if frames.peek().is_none() {
+                // A single-frame GIF is just a picture.
+                let _ = self.tx.send(Msg::Still(prepare(first.into_buffer(), 1920, self.look)));
+                self.ctx.request_repaint();
                 return Ok(());
             }
-            n += 1;
-        }
-        if n <= 1 {
-            return Ok(());
-        }
-    }
-}
-
-fn run_mp4(path: &Path, send: impl Fn(RgbaImage, u32, Duration) -> bool) -> Result<(), String> {
-    let bad = |e: &dyn std::fmt::Display| format!("Couldn't play the video: {e}");
-    loop {
-        let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
-        let size = file.metadata().map_err(|e| bad(&e))?.len();
-        let mut mp4 = mp4::Mp4Reader::read_header(BufReader::new(file), size).map_err(|e| bad(&e))?;
-        let track = mp4
-            .tracks()
-            .values()
-            .find(|t| matches!(t.media_type(), Ok(mp4::MediaType::H264)))
-            .ok_or("Only H.264 MP4 videos are supported. Convert other formats to MP4 (H.264) first.")?;
-        let id = track.track_id();
-        let timescale = track.timescale().max(1) as f64;
-        let samples = track.sample_count();
-        let mut conv = Avcc::for_track(track).ok_or("The video is missing its H.264 setup data.")?;
-        let mut dec = openh264::decoder::Decoder::new().map_err(|e| bad(&e))?;
-        let mut packet = Vec::new();
-        let mut rgba = Vec::new();
-        let mut shown = 0;
-        for i in 1..=samples {
-            let Some(sample) = read_sample(&mut mp4, id, i) else { continue };
-            conv.convert(&sample.bytes, &mut packet);
-            let delay = Duration::from_secs_f64((sample.duration as f64 / timescale).clamp(0.005, 1.0));
-            if let Ok(Some(yuv)) = dec.decode(&packet) {
-                use openh264::formats::YUVSource;
-                let (w, h) = yuv.dimensions();
-                rgba.resize(w * h * 4, 0);
-                yuv.write_rgba8(&mut rgba);
-                let Some(img) = RgbaImage::from_raw(w as u32, h as u32, rgba.clone()) else { continue };
-                if !send(img, 960, delay) {
-                    return Ok(());
+            for frame in std::iter::once(Ok(first)).chain(frames) {
+                let frame = frame.map_err(|e| format!("Couldn't read the GIF: {e}"))?;
+                let (num, den) = frame.delay().numer_denom_ms();
+                let delay = Duration::from_secs_f64((num as f64 / den.max(1) as f64).max(20.0) / 1000.0);
+                match self.plan(pts) {
+                    Plan::Stop => return Ok(()),
+                    Plan::Skip => {}
+                    Plan::Show => {
+                        if !self.send(prepare(frame.into_buffer(), 1280, self.look), pts) {
+                            return Ok(());
+                        }
+                    }
                 }
-                shown += 1;
+                pts += delay;
             }
         }
-        if shown == 0 {
-            return Err("The video has no frames UniLoader can decode.".into());
+    }
+
+    fn run_mp4(mut self, path: &Path) -> Result<(), String> {
+        let bad = |e: &dyn std::fmt::Display| format!("Couldn't play the video: {e}");
+        let mut offset = Duration::ZERO;
+        let mut first_loop = true;
+        loop {
+            let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
+            let size = file.metadata().map_err(|e| bad(&e))?.len();
+            let mut mp4 = mp4::Mp4Reader::read_header(BufReader::new(file), size).map_err(|e| bad(&e))?;
+            let track = mp4
+                .tracks()
+                .values()
+                .find(|t| matches!(t.media_type(), Ok(mp4::MediaType::H264)))
+                .ok_or("Only H.264 MP4 videos are supported. Convert other formats to MP4 (H.264) first.")?;
+            let id = track.track_id();
+            let timescale = track.timescale().max(1) as f64;
+            let samples = track.sample_count();
+            if first_loop {
+                // Resuming after a settings change: wrap into the clip's length.
+                let len = track.duration().as_nanos();
+                if len > 0 {
+                    self.start_at = Duration::from_nanos((self.start_at.as_nanos() % len) as u64);
+                }
+            }
+            let mut conv = Avcc::for_track(track).ok_or("The video is missing its H.264 setup data.")?;
+            let mut dec = openh264::decoder::Decoder::with_api_config(
+                openh264::OpenH264API::from_source(),
+                openh264::decoder::DecoderConfig::new().flush_after_decode(openh264::decoder::Flush::NoFlush),
+            )
+            .map_err(|e| bad(&e))?;
+            let mut packet = Vec::new();
+            let mut t = 0u64;
+            let mut decoded = 0;
+            for i in 1..=samples {
+                let Ok(Some(sample)) = mp4.read_sample(id, i) else { continue };
+                let pts = offset + Duration::from_secs_f64(t as f64 / timescale);
+                t += sample.duration as u64;
+                conv.convert(&sample.bytes, &mut packet);
+                // Every packet must be decoded (later frames depend on it),
+                // but late frames skip conversion, scaling and blur.
+                let Ok(Some(yuv)) = dec.decode(&packet) else { continue };
+                decoded += 1;
+                match self.plan(pts) {
+                    Plan::Stop => return Ok(()),
+                    Plan::Skip => continue,
+                    Plan::Show => {}
+                }
+                // Convert straight to the small size we need, instead of a
+                // full-size RGBA frame that would only be scaled down again.
+                let (w, h) = {
+                    use openh264::formats::YUVSource;
+                    yuv.dimensions()
+                };
+                let k = (w.max(h) as u32).div_ceil(target_size(960, self.look)).max(1) as usize;
+                let img = yuv_to_rgba(&yuv, k);
+                if !self.send(prepare(img, 960, self.look), pts) {
+                    return Ok(());
+                }
+            }
+            if decoded == 0 {
+                return Err("The video has no frames UniLoader can decode.".into());
+            }
+            // Times keep counting up across loops, so the clock stays valid.
+            offset += Duration::from_secs_f64(t as f64 / timescale);
+            first_loop = false;
+            self.start_at = Duration::ZERO;
         }
     }
-}
-
-fn read_sample<R: Read + Seek>(mp4: &mut mp4::Mp4Reader<R>, id: u32, i: u32) -> Option<mp4::Mp4Sample> {
-    mp4.read_sample(id, i).ok().flatten()
 }
 
 /// Turns MP4's length-prefixed H.264 into the start-code stream OpenH264
@@ -229,23 +363,67 @@ impl Avcc {
     }
 }
 
-/// Scale down to at most `max` wide/high and blur. `blur` is in pixels at
-/// a 1280-wide window, so it looks the same whatever the file's size.
-fn prepare(img: RgbaImage, max: u32, blur: f32) -> ColorImage {
+/// Scale down, blur and invert. `blur` is in pixels at a 1280-wide window,
+/// so it looks the same whatever the file's size. Blurred frames are made
+/// smaller first: a blurred picture loses nothing at low resolution, and
+/// the GPU scales it back up smoothly, which keeps video cheap.
+fn target_size(max: u32, look: Look) -> u32 {
+    let shrink = if look.blur > 0.3 { 1.0 + look.blur / 6.0 } else { 1.0 };
+    ((max as f32 / shrink) as u32).max(160)
+}
+
+/// YUV 4:2:0 to RGBA, shrinking by `k` in both directions on the way
+/// (averaging a few luma samples per output pixel). BT.601 limited range.
+fn yuv_to_rgba(yuv: &impl openh264::formats::YUVSource, k: usize) -> RgbaImage {
+    let (w, h) = yuv.dimensions();
+    let (ys, us, vs) = yuv.strides();
+    let (yp, up, vp) = (yuv.y(), yuv.u(), yuv.v());
+    let (ow, oh) = ((w / k).max(1), (h / k).max(1));
+    // Second sample offset inside each k×k block (0 when not shrinking).
+    let half = k / 2;
+    let mut out = Vec::with_capacity(ow * oh * 4);
+    for oy in 0..oh {
+        let y0 = oy * k;
+        let y1 = (y0 + half).min(h - 1);
+        for ox in 0..ow {
+            let x0 = ox * k;
+            let x1 = (x0 + half).min(w - 1);
+            let l =
+                (yp[y0 * ys + x0] as i32 + yp[y0 * ys + x1] as i32 + yp[y1 * ys + x0] as i32 + yp[y1 * ys + x1] as i32)
+                    / 4;
+            let (cx, cy) = ((x0 + half / 2) / 2, (y0 + half / 2) / 2);
+            let u = up[cy * us + cx] as i32 - 128;
+            let v = vp[cy * vs + cx] as i32 - 128;
+            let c = 298 * (l - 16);
+            let r = (c + 409 * v + 128) >> 8;
+            let g = (c - 100 * u - 208 * v + 128) >> 8;
+            let b = (c + 516 * u + 128) >> 8;
+            out.extend([r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8, 255]);
+        }
+    }
+    RgbaImage::from_raw(ow as u32, oh as u32, out).expect("sized above")
+}
+
+fn prepare(img: RgbaImage, max: u32, look: Look) -> ColorImage {
     let (w, h) = img.dimensions();
-    let scale = (max as f32 / w.max(h) as f32).min(1.0);
-    let img = if scale < 1.0 {
+    let target = target_size(max, look);
+    let scale = (target as f32 / w.max(h) as f32).min(1.0);
+    let mut img = if scale < 1.0 {
         let (nw, nh) = ((w as f32 * scale).round().max(1.0) as u32, (h as f32 * scale).round().max(1.0) as u32);
-        image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+        // Box-filter downscale: fast and good enough for a backdrop.
+        image::imageops::thumbnail(&img, nw, nh)
     } else {
         img
     };
-    let img = if blur > 0.3 {
-        let sigma = blur * img.width() as f32 / 1280.0;
-        image::imageops::fast_blur(&img, sigma.max(0.5))
-    } else {
-        img
-    };
+    if look.blur > 0.3 {
+        let sigma = look.blur * img.width() as f32 / 1280.0;
+        img = image::imageops::fast_blur(&img, sigma.max(0.5));
+    }
+    if look.invert {
+        for p in img.pixels_mut() {
+            p.0 = [255 - p.0[0], 255 - p.0[1], 255 - p.0[2], p.0[3]];
+        }
+    }
     let size = [img.width() as usize, img.height() as usize];
     ColorImage::from_rgba_unmultiplied(size, img.as_raw())
 }

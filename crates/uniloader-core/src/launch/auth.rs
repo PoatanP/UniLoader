@@ -64,6 +64,76 @@ pub fn start_device_code(client_id: &str) -> Result<DeviceCode> {
     Ok(resp.json()?)
 }
 
+/// Where Microsoft sends the browser after sign-in. The Azure app needs this
+/// redirect URI under "Mobile and desktop applications".
+pub const REDIRECT_URI: &str = "https://login.microsoftonline.com/common/oauth2/nativeclient";
+
+/// A sign-in page to show in a window (authorization code flow with PKCE).
+#[derive(Debug, Clone)]
+pub struct LoginRequest {
+    pub url: String,
+    verifier: String,
+    state: String,
+}
+
+fn random_token(bytes: usize) -> String {
+    use base64::Engine;
+    let mut b = vec![0u8; bytes];
+    getrandom::fill(&mut b).expect("system random source");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
+
+/// Build the Microsoft sign-in URL for a sign-in window.
+pub fn begin_login(client_id: &str) -> LoginRequest {
+    use base64::Engine;
+    use sha2::Digest;
+    let verifier = random_token(48);
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let state = random_token(16);
+    let mut url = url::Url::parse(&format!("{MS_BASE}/authorize")).expect("valid url");
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", REDIRECT_URI)
+        .append_pair("scope", SCOPE)
+        .append_pair("prompt", "select_account")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("state", &state);
+    LoginRequest { url: url.into(), verifier, state }
+}
+
+/// Finish sign-in with the URL the sign-in window was redirected to.
+pub fn finish_login(client_id: &str, req: &LoginRequest, redirected: &str) -> Result<Account> {
+    let url = url::Url::parse(redirected.trim()).map_err(|e| Error::Other(format!("Sign-in failed: {e}")))?;
+    let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    if let Some(e) = q.get("error") {
+        let d = q.get("error_description").cloned().unwrap_or_default();
+        return Err(Error::Other(format!("Microsoft sign-in failed: {e} {d}")));
+    }
+    if q.get("state") != Some(&req.state) {
+        return Err(Error::Other("Sign-in failed: the reply didn't match the request. Try again.".into()));
+    }
+    let code = q.get("code").ok_or_else(|| Error::Other("Sign-in failed: no code in the reply.".into()))?;
+    let resp = client()
+        .post(format!("{MS_BASE}/token"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id),
+            ("code", code.as_str()),
+            ("redirect_uri", REDIRECT_URI),
+            ("code_verifier", req.verifier.as_str()),
+            ("scope", SCOPE),
+        ])
+        .send()?;
+    if !resp.status().is_success() {
+        let e: MsError = resp.json().unwrap_or(MsError { error: "unknown".into(), error_description: String::new() });
+        return Err(Error::Other(format!("Microsoft sign-in failed: {} {}", e.error, e.error_description)));
+    }
+    let t: MsToken = resp.json()?;
+    minecraft_login(&t.access_token, t.refresh_token)
+}
+
 /// Wait until the user finishes signing in in their browser.
 pub fn finish_device_code(client_id: &str, dc: &DeviceCode) -> Result<Account> {
     let deadline = now() + dc.expires_in;
@@ -239,5 +309,25 @@ impl Accounts {
         if self.active.as_deref() == Some(uuid) {
             self.active = self.accounts.first().map(|a| a.uuid.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_url_has_pkce_and_state() {
+        let r = begin_login("abc");
+        let u = url::Url::parse(&r.url).unwrap();
+        let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
+        assert_eq!(q["client_id"], "abc");
+        assert_eq!(q["redirect_uri"], REDIRECT_URI);
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["state"], r.state);
+        let bad = format!("{REDIRECT_URI}?code=x&state=nope");
+        assert!(finish_login("abc", &r, &bad).is_err());
+        let denied = format!("{REDIRECT_URI}?error=access_denied&state={}", r.state);
+        assert!(finish_login("abc", &r, &denied).unwrap_err().to_string().contains("access_denied"));
     }
 }

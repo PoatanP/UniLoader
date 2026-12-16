@@ -2,6 +2,9 @@
 
 use uniloader_ui::app::App;
 
+#[cfg(windows)]
+mod sign_in_window;
+
 struct Native(App);
 
 impl eframe::App for Native {
@@ -11,6 +14,15 @@ impl eframe::App for Native {
 }
 
 fn main() -> eframe::Result {
+    // `uniloader --sign-in URL REDIRECT`: the Microsoft sign-in window,
+    // started by the app itself.
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 4 && args[1] == "--sign-in" {
+        #[cfg(windows)]
+        sign_in_window::run(&args[2], &args[3]);
+        #[cfg(not(windows))]
+        std::process::exit(3);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("UniLoader")

@@ -129,6 +129,9 @@ pub fn is_light() -> bool {
 // Custom colors from Settings → Appearance. 0 means "not set", otherwise 0x01RRGGBB.
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static TINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// Second colors: when set, the accent (or tint) is a gradient.
+static ACCENT2: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static TINT2: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn load_color(a: &std::sync::atomic::AtomicU32) -> Option<Color32> {
     let v = a.load(std::sync::atomic::Ordering::Relaxed);
@@ -158,13 +161,108 @@ fn tinted_surface(c: Color32) -> Color32 {
     }
 }
 
-/// Set (or clear) the accent color (Modrinth's green by default) and the
-/// tint mixed into backgrounds, then restyle.
-pub fn set_colors(ctx: &egui::Context, accent: Option<[u8; 3]>, tint: Option<[u8; 3]>) {
+/// The custom colors from Settings → Appearance. Each `*2` color, when set,
+/// turns that color into a gradient (first color → second).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Colors {
+    pub accent: Option<[u8; 3]>,
+    pub accent2: Option<[u8; 3]>,
+    pub tint: Option<[u8; 3]>,
+    pub tint2: Option<[u8; 3]>,
+}
+
+/// Set (or clear) the custom colors, then restyle.
+pub fn set_colors(ctx: &egui::Context, c: Colors) {
     let enc = |c: Option<[u8; 3]>| c.map_or(0, |[r, g, b]| 0x0100_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32);
-    ACCENT.store(enc(accent), std::sync::atomic::Ordering::Relaxed);
-    TINT.store(enc(tint), std::sync::atomic::Ordering::Relaxed);
+    use std::sync::atomic::Ordering::Relaxed;
+    ACCENT.store(enc(c.accent), Relaxed);
+    // A gradient needs a first color; default to the theme's green.
+    ACCENT2.store(enc(c.accent2), Relaxed);
+    TINT.store(enc(c.tint), Relaxed);
+    TINT2.store(enc(c.tint.and(c.tint2)), Relaxed);
     apply_visuals(ctx);
+}
+
+fn accent2() -> Option<Color32> {
+    load_color(&ACCENT2)
+}
+
+/// Both ends of the background tint gradient, when one is set.
+pub fn tint_gradient() -> Option<(Color32, Color32)> {
+    Some((load_color(&TINT)?, load_color(&TINT2)?))
+}
+
+/// Gradient textures, keyed by their colors and direction, kept in the
+/// context (textures belong to one context).
+#[derive(Clone, Default)]
+struct GradientCache(Vec<((u32, u32, bool), TextureHandle)>);
+
+fn gradient_texture(ctx: &egui::Context, a: Color32, b: Color32, diagonal: bool) -> egui::TextureId {
+    let key = (u32::from_be_bytes(a.to_array()), u32::from_be_bytes(b.to_array()), diagonal);
+    let id = egui::Id::unique("uniloader-gradients");
+    let cached = ctx
+        .data(|d| d.get_temp::<GradientCache>(id))
+        .and_then(|c| c.0.iter().find(|(k, _)| *k == key).map(|(_, t)| t.id()));
+    if let Some(t) = cached {
+        return t;
+    }
+    let n = 64usize;
+    let (w, h) = if diagonal { (n, n) } else { (n, 1) };
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let t = if diagonal { (x + y) as f32 / (2 * n - 2) as f32 } else { x as f32 / (n - 1) as f32 };
+            px.push(mix(a, b, t));
+        }
+    }
+    let tex = ctx.load_texture(
+        format!("gradient-{}-{}-{}", key.0, key.1, diagonal),
+        egui::ColorImage::new([w, h], px),
+        egui::TextureOptions::LINEAR,
+    );
+    let tex_id = tex.id();
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<GradientCache>(id);
+        if cache.0.len() > 16 {
+            drop(cache.0.remove(0));
+        }
+        cache.0.push((key, tex));
+    });
+    tex_id
+}
+
+fn gradient_uv(diagonal: bool) -> Rect {
+    let e = 0.5 / 64.0;
+    if diagonal {
+        Rect::from_min_max(egui::pos2(e, e), egui::pos2(1.0 - e, 1.0 - e))
+    } else {
+        Rect::from_min_max(egui::pos2(e, 0.5), egui::pos2(1.0 - e, 0.5))
+    }
+}
+
+/// Fill a shape in the accent: a gradient when one is set, else solid.
+pub fn brand_rect(ui: &Ui, rect: Rect, radius: CornerRadius, hovered: bool) {
+    ui.painter().add(brand_shape(ui.ctx(), rect, radius, hovered));
+}
+
+/// The accent fill as a shape (for painting under a widget).
+pub fn brand_shape(ctx: &egui::Context, rect: Rect, radius: CornerRadius, hovered: bool) -> egui::Shape {
+    match accent2() {
+        Some(b) => {
+            let id = gradient_texture(ctx, BRAND(), b, false);
+            let tint = if hovered { Color32::from_gray(235) } else { Color32::WHITE };
+            egui::Shape::Rect(egui::epaint::RectShape::filled(rect, radius, tint).with_texture(id, gradient_uv(false)))
+        }
+        None => egui::Shape::rect_filled(rect, radius, if hovered { BRAND_HOVER() } else { BRAND() }),
+    }
+}
+
+/// A full-window wash of the tint gradient (behind see-through panels).
+pub fn paint_tint_wash(painter: &egui::Painter, rect: Rect, opacity: f32) {
+    if let Some((a, b)) = tint_gradient() {
+        let id = gradient_texture(painter.ctx(), a, b, true);
+        painter.image(id, rect, gradient_uv(true), Color32::WHITE.gamma_multiply(opacity));
+    }
 }
 
 /// Switch theme and restyle egui's own widgets to match.
@@ -254,6 +352,7 @@ pub fn BRAND_BG() -> Color32 {
 pub fn ON_BRAND() -> Color32 {
     match accent() {
         Some(a) => {
+            let a = accent2().map_or(a, |b| mix(a, b, 0.5));
             let l = 0.2126 * a.r() as f32 + 0.7152 * a.g() as f32 + 0.0722 * a.b() as f32;
             if l > 140.0 {
                 Color32::BLACK
@@ -405,11 +504,16 @@ pub fn primary(ui: &mut Ui, text: &str, height: f32, enabled: bool) -> Response 
     } else {
         14.0
     })))
-    .fill(if enabled { BRAND() } else { BRAND_BG() })
+    .fill(if enabled { Color32::TRANSPARENT } else { BRAND_BG() })
     .stroke(Stroke::NONE)
     .corner_radius(CornerRadius::same(12))
     .min_size(Vec2::new(0.0, height));
+    // Paint the accent (maybe a gradient) under the button.
+    let under = ui.painter().add(egui::Shape::Noop);
     let r = ui.add_enabled(enabled, b);
+    if enabled {
+        ui.painter().set(under, brand_shape(ui.ctx(), r.rect, CornerRadius::same(12), r.hovered()));
+    }
     if enabled {
         r.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -511,8 +615,11 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     }
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-        let bg = lerp(BUTTON_HOVER(), BRAND(), t);
-        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+        if t > 0.99 {
+            brand_rect(ui, rect, CornerRadius::same(12), false);
+        } else {
+            ui.painter().rect_filled(rect, CornerRadius::same(12), lerp(BUTTON_HOVER(), BRAND(), t));
+        }
         let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
         let knob = lerp(TEXT(), ON_BRAND(), t);
         ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8.0, knob);
@@ -828,14 +935,11 @@ pub fn play_button(ui: &mut Ui, height: f32, label: &str, enabled: bool) -> Resp
     let w = galley.size().x + icon + height * 0.8 + 6.0;
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(w, height), if enabled { Sense::click() } else { Sense::hover() });
-    let fill = if !enabled {
-        BRAND_BG()
-    } else if resp.hovered() {
-        BRAND_HOVER()
+    if enabled {
+        brand_rect(ui, rect, CornerRadius::same(12), resp.hovered());
     } else {
-        BRAND()
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+        ui.painter().rect_filled(rect, CornerRadius::same(12), BRAND_BG());
+    }
     let start = rect.center().x - (icon + 6.0 + galley.size().x) / 2.0;
     glyph(
         ui,
@@ -853,7 +957,12 @@ pub fn play_button(ui: &mut Ui, height: f32, label: &str, enabled: bool) -> Resp
 
 /// Round green play button drawn over an icon (library cards on hover).
 pub fn play_overlay(ui: &Ui, center: egui::Pos2, radius: f32, hovered: bool) {
-    ui.painter().circle_filled(center, radius, if hovered { BRAND_HOVER() } else { BRAND() });
+    brand_rect(
+        ui,
+        Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
+        CornerRadius::same(radius as u8),
+        hovered,
+    );
     let r = radius * 0.9;
     glyph(ui, Rect::from_center_size(center + Vec2::new(r * 0.08, 0.0), Vec2::splat(r)), Glyph::Play, ON_BRAND());
 }

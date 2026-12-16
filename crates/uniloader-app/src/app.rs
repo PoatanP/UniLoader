@@ -171,6 +171,7 @@ pub struct App {
     background: Option<crate::background::Background>,
     wheel_tex: Option<egui::TextureHandle>,
     color_target: ColorTarget,
+    color_stop: u8,
     blur_edit: Option<f32>,
 }
 
@@ -182,7 +183,7 @@ impl App {
             Library::default()
         });
         t::apply(ctx, library.prefs.theme);
-        t::set_colors(ctx, library.prefs.accent, library.prefs.tint);
+        t::set_colors(ctx, colors_of(&library.prefs));
         let settings_key = library.curseforge_api_key.clone().unwrap_or_default();
         let settings_client_id = library.msa_client_id.clone().unwrap_or_default();
         let settings_memory = library.default_memory_mb.unwrap_or(4096);
@@ -252,6 +253,7 @@ impl App {
             background: None,
             wheel_tex: None,
             color_target: ColorTarget::Accent,
+            color_stop: 0,
             blur_edit: None,
         };
         if app.library.prefs.default_page == "library" {
@@ -495,9 +497,10 @@ impl App {
             return;
         };
         let Some(acc) = self.accounts.active().cloned() else {
-            self.error("Sign in with your Microsoft account in Settings before playing.");
+            // Go straight to the Microsoft sign-in window.
             self.settings_open = true;
             self.settings_tab = SettingsTab::Account;
+            self.start_sign_in(ctx);
             return;
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).ok();
@@ -782,7 +785,7 @@ impl App {
             ui.add_space(12.0);
             // Logo mark.
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(12), t::BRAND());
+            t::brand_rect(ui, rect, CornerRadius::same(12), false);
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "U", t::bold_font(21.0), t::ON_BRAND());
             ui.add_space(10.0);
             if t::nav_button(ui, Glyph::Home, self.view == View::Home, "Home").clicked() {
@@ -2280,29 +2283,110 @@ impl App {
         ui.label(t::bold("Colors", 16.0));
         ui.label(
             RichText::new(
-                "Pick the accent color (the green by default) and an optional tint for the app's backgrounds.",
+                "Pick the accent color (the green by default) and an optional tint for the app's backgrounds. \
+                 Turn on Gradient to blend two colors.",
             )
             .color(t::SECONDARY()),
         );
         ui.add_space(10.0);
-        t::segmented(
-            ui,
-            &mut self.color_target,
-            &[(ColorTarget::Accent, "Accent color"), (ColorTarget::Tint, "Background tint")],
-        );
-        ui.add_space(12.0);
-        let prefs = &self.library.prefs;
-        let current = match self.color_target {
-            ColorTarget::Accent => prefs.accent,
-            ColorTarget::Tint => prefs.tint,
+        ui.horizontal(|ui| {
+            if t::segmented(
+                ui,
+                &mut self.color_target,
+                &[(ColorTarget::Accent, "Accent color"), (ColorTarget::Tint, "Background tint")],
+            ) {
+                self.color_stop = 0;
+            }
+        });
+        ui.add_space(10.0);
+        let accent = self.color_target == ColorTarget::Accent;
+        let (first, second) = {
+            let p = &self.library.prefs;
+            if accent {
+                (p.accent, p.accent2)
+            } else {
+                (p.tint, p.tint2)
+            }
         };
-        let default_rgb = match self.color_target {
-            ColorTarget::Accent => [0x1B, 0xD9, 0x6A],
-            ColorTarget::Tint => [0x4F, 0x9C, 0xFF],
-        };
-        let mut rgb = current.unwrap_or(default_rgb);
-        let mut set: Option<Option<[u8; 3]>> = None;
+        let default_first = if accent { [0x1B, 0xD9, 0x6A] } else { [0x4F, 0x9C, 0xFF] };
+        let default_second = if accent { [0x4F, 0x9C, 0xFF] } else { [0xA0, 0x6C, 0xFF] };
+        let mut gradient = second.is_some();
+        // What each control changes: Some(new value) for first/second.
+        let mut new_first: Option<Option<[u8; 3]>> = None;
+        let mut new_second: Option<Option<[u8; 3]>> = None;
         let mut save = false;
+        t::setting_row(ui, "Gradient", "Blend from one color to another.", |ui| {
+            if t::toggle(ui, &mut gradient).changed() {
+                new_second = Some(gradient.then_some(default_second));
+                if gradient && first.is_none() {
+                    new_first = Some(Some(default_first));
+                }
+                self.color_stop = if gradient { 1 } else { 0 };
+                save = true;
+            }
+        });
+        if !gradient {
+            self.color_stop = 0;
+        }
+        if gradient {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (i, label, c) in
+                    [(0u8, "Start", first.unwrap_or(default_first)), (1, "End", second.unwrap_or(default_second))]
+                {
+                    let sel = self.color_stop == i;
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(110.0, 36.0), egui::Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.painter().rect(
+                        r,
+                        CornerRadius::same(12),
+                        if sel { t::BUTTON() } else { t::RAISED() },
+                        Stroke::new(1.5, if sel { t::HEADING() } else { t::DIVIDER() }),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().circle_filled(
+                        egui::pos2(r.left() + 20.0, r.center().y),
+                        9.0,
+                        Color32::from_rgb(c[0], c[1], c[2]),
+                    );
+                    ui.painter().text(
+                        egui::pos2(r.left() + 38.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        t::bold_font(14.0),
+                        t::HEADING(),
+                    );
+                    if resp.clicked() {
+                        self.color_stop = i;
+                    }
+                }
+                // Preview of the gradient.
+                let (r, _) = ui.allocate_exact_size(Vec2::new(160.0, 24.0), egui::Sense::hover());
+                let (a, b) = (first.unwrap_or(default_first), second.unwrap_or(default_second));
+                for i in 0..32 {
+                    let t0 = i as f32 / 32.0;
+                    let c = t::mix(
+                        Color32::from_rgb(a[0], a[1], a[2]),
+                        Color32::from_rgb(b[0], b[1], b[2]),
+                        t0 + 1.0 / 64.0,
+                    );
+                    let x0 = r.left() + t0 * r.width();
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(x0, r.top()),
+                            egui::pos2(x0 + r.width() / 32.0 + 0.5, r.bottom()),
+                        ),
+                        0.0,
+                        c,
+                    );
+                }
+            });
+            ui.add_space(12.0);
+        }
+        let editing_second = gradient && self.color_stop == 1;
+        let current = if editing_second { second } else { first };
+        let mut rgb = current.unwrap_or(if editing_second { default_second } else { default_first });
+        let mut set: Option<Option<[u8; 3]>> = None;
         ui.horizontal_top(|ui| {
             let (changed, released) = t::color_wheel(ui, &mut self.wheel_tex, &mut rgb, 180.0);
             if changed {
@@ -2336,22 +2420,31 @@ impl App {
                     }
                 }
                 ui.add_space(8.0);
-                let label = match self.color_target {
-                    ColorTarget::Accent => "Reset to green",
-                    ColorTarget::Tint => "Remove tint",
-                };
-                if t::secondary(ui, label, current.is_some()).clicked() {
-                    set = Some(None);
+                let label = if accent { "Reset to green" } else { "Remove tint" };
+                if t::secondary(ui, label, first.is_some() || second.is_some()).clicked() {
+                    new_first = Some(None);
+                    new_second = Some(None);
                     save = true;
                 }
             });
         });
         if let Some(v) = set {
-            match self.color_target {
-                ColorTarget::Accent => self.library.prefs.accent = v,
-                ColorTarget::Tint => self.library.prefs.tint = v,
+            if editing_second {
+                new_second = Some(v);
+            } else {
+                new_first = Some(v);
             }
-            t::set_colors(ui.ctx(), self.library.prefs.accent, self.library.prefs.tint);
+        }
+        if new_first.is_some() || new_second.is_some() {
+            let p = &mut self.library.prefs;
+            let (f, s2) = if accent { (&mut p.accent, &mut p.accent2) } else { (&mut p.tint, &mut p.tint2) };
+            if let Some(v) = new_first {
+                *f = v;
+            }
+            if let Some(v) = new_second {
+                *s2 = v;
+            }
+            t::set_colors(ui.ctx(), colors_of(&self.library.prefs));
         }
         if save {
             self.save_prefs();
@@ -2395,6 +2488,14 @@ impl App {
                 }
                 save |= r.drag_stopped() || (r.changed() && !r.dragged());
             });
+            t::setting_row(
+                ui,
+                "Invert colors",
+                "Flip the background's colors, e.g. to turn a light picture dark.",
+                |ui| {
+                    save |= t::toggle(ui, &mut self.library.prefs.background_invert).changed();
+                },
+            );
             t::setting_row(ui, "Blur", "Soften the background so text stays easy to read.", |ui| {
                 // Blurring is redone on release, not on every slider step.
                 let mut v = self.blur_edit.unwrap_or(self.library.prefs.background_blur);
@@ -2718,17 +2819,38 @@ impl App {
                 let client_id = self.settings_client_id.trim().to_string();
                 self.library.msa_client_id = Some(client_id.clone());
                 self.save_library();
-                self.jobs.spawn_quiet(ctx, move |r| {
-                    let dc = match auth::start_device_code(&client_id) {
-                        Ok(dc) => dc,
-                        Err(e) => return Outcome::Error(format!("Microsoft sign-in failed: {e}")),
-                    };
-                    r.send(Outcome::DeviceCode(dc.clone()));
-                    match auth::finish_device_code(&client_id, &dc) {
+                self.start_sign_in(ctx);
+            }
+        });
+    }
+
+    /// Microsoft sign-in: a sign-in window showing Microsoft's own page, like
+    /// the official launcher. Falls back to a code shown in the app when the
+    /// window can't open (no WebView2, or not on Windows).
+    fn start_sign_in(&mut self, ctx: &egui::Context) {
+        let Some(client_id) = self.library.msa_client_id.clone().filter(|c| !c.trim().is_empty()) else { return };
+        self.jobs.spawn(ctx, "Signing in…", move |r| {
+            let req = auth::begin_login(&client_id);
+            match sign_in_window(&req.url) {
+                SignInWindow::Done(url) => {
+                    r.progress("Signing in to Minecraft…".to_string());
+                    return match auth::finish_login(&client_id, &req, &url) {
                         Ok(acc) => Outcome::SignedIn(acc),
-                        Err(e) => Outcome::Error(format!("Microsoft sign-in failed: {e}")),
-                    }
-                });
+                        Err(e) => Outcome::Error(e.to_string()),
+                    };
+                }
+                SignInWindow::Closed => return Outcome::Info("Sign-in cancelled.".into()),
+                SignInWindow::Unavailable => {}
+            }
+            let dc = match auth::start_device_code(&client_id) {
+                Ok(dc) => dc,
+                Err(e) => return Outcome::Error(format!("Microsoft sign-in failed: {e}")),
+            };
+            r.send(Outcome::DeviceCode(dc.clone()));
+            let _ = open::that(&dc.verification_uri);
+            match auth::finish_device_code(&client_id, &dc) {
+                Ok(acc) => Outcome::SignedIn(acc),
+                Err(e) => Outcome::Error(format!("Microsoft sign-in failed: {e}")),
             }
         });
     }
@@ -3138,40 +3260,55 @@ impl App {
     /// Paint the custom background (if any) on the bottom layer. Returns
     /// true when one is showing.
     fn paint_background(&mut self, ctx: &egui::Context) -> bool {
-        use crate::background::{cover_uv, Background};
+        use crate::background::{cover_uv, Background, Look};
         let p = &self.library.prefs;
-        let Some(path) = p.background.clone() else {
-            self.background = None;
-            return false;
+        let wash = t::tint_gradient().is_some();
+        let opacity = p.background_opacity;
+        let image = match p.background.clone() {
+            None => {
+                self.background = None;
+                None
+            }
+            Some(path) => {
+                let look = Look { blur: p.background_blur, invert: p.background_invert };
+                match &mut self.background {
+                    Some(b) if b.is(&path, look) => {}
+                    Some(b) => b.retarget(ctx, &path, look),
+                    None => self.background = Some(Background::start(ctx, &path, look)),
+                }
+                let b = self.background.as_mut().expect("set above");
+                let err = b.error.take();
+                let tex = b.texture(ctx).map(|t| (t.id(), t.resolution_vec2()));
+                if let Some(e) = err {
+                    self.error(e);
+                }
+                tex
+            }
         };
-        let (blur, opacity) = (p.background_blur, p.background_opacity);
-        match &mut self.background {
-            Some(b) if b.is(&path, blur) => {}
-            Some(b) => b.retarget(ctx, &path, blur),
-            None => self.background = Some(Background::start(ctx, &path, blur)),
+        if image.is_none() && !wash {
+            return false;
         }
-        let b = self.background.as_mut().expect("set above");
-        let err = b.error.take();
-        let tex = b.texture(ctx).map(|t| (t.id(), t.resolution_vec2()));
-        if let Some(e) = err {
-            self.error(e);
-        }
-        let Some((id, size)) = tex else { return false };
         let rect = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::background());
         painter.rect_filled(rect, 0.0, t::CHROME());
-        painter.image(id, rect, cover_uv(size, rect), Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+        if let Some((id, size)) = image {
+            painter.image(id, rect, cover_uv(size, rect), Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+        }
+        if wash {
+            t::paint_tint_wash(&painter, rect, if image.is_some() { 0.3 } else { 0.45 });
+        }
         true
     }
 
     /// Headless design review only: custom colors and background.
     #[doc(hidden)]
-    pub fn demo_style(&mut self, accent: Option<[u8; 3]>, background: Option<PathBuf>, blur: f32) {
-        self.library.prefs.accent = accent;
+    pub fn demo_style(&mut self, colors: t::Colors, background: Option<PathBuf>, blur: f32) {
+        let p = &mut self.library.prefs;
+        (p.accent, p.accent2, p.tint, p.tint2) = (colors.accent, colors.accent2, colors.tint, colors.tint2);
         self.library.prefs.background = background;
         self.library.prefs.background_blur = blur;
         self.library.prefs.background_opacity = 0.8;
-        t::set_colors(&self.ctx, accent, None);
+        t::set_colors(&self.ctx, colors);
     }
 
     /// Draw one frame.
@@ -3798,4 +3935,40 @@ fn parse_hex(s: &str) -> Option<[u8; 3]> {
     }
     let v = u32::from_str_radix(h, 16).ok()?;
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+enum SignInWindow {
+    Done(String),
+    Closed,
+    Unavailable,
+}
+
+/// Open the sign-in window (a second copy of this program with
+/// `--sign-in`) and wait for the redirect URL it prints.
+fn sign_in_window(url: &str) -> SignInWindow {
+    if !cfg!(windows) {
+        return SignInWindow::Unavailable;
+    }
+    let Ok(exe) = std::env::current_exe() else { return SignInWindow::Unavailable };
+    let out = std::process::Command::new(exe)
+        .args(["--sign-in", url, auth::REDIRECT_URI])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.code() == Some(0) => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.starts_with(auth::REDIRECT_URI) {
+                SignInWindow::Done(s)
+            } else {
+                SignInWindow::Unavailable
+            }
+        }
+        Ok(o) if o.status.code() == Some(2) => SignInWindow::Closed,
+        _ => SignInWindow::Unavailable,
+    }
+}
+
+fn colors_of(p: &uniloader_core::instance::Prefs) -> t::Colors {
+    t::Colors { accent: p.accent, accent2: p.accent2, tint: p.tint, tint2: p.tint2 }
 }

@@ -248,14 +248,20 @@ pub struct Prefs {
     pub reuse_other_launchers: bool,
     /// Accent color replacing the default green.
     pub accent: Option<[u8; 3]>,
+    /// Second accent color: makes the accent a gradient.
+    pub accent2: Option<[u8; 3]>,
     /// Color mixed into the app's surfaces.
     pub tint: Option<[u8; 3]>,
+    /// Second tint color: a gradient wash behind the app.
+    pub tint2: Option<[u8; 3]>,
     /// Picture, GIF or video shown behind the app.
     pub background: Option<PathBuf>,
     /// 0..1: how strongly the background shows.
     pub background_opacity: f32,
     /// Blur radius in pixels.
     pub background_blur: f32,
+    /// Show the background with its colors inverted.
+    pub background_invert: bool,
 }
 
 impl Default for Prefs {
@@ -273,10 +279,13 @@ impl Default for Prefs {
             default_java_args: String::new(),
             reuse_other_launchers: true,
             accent: None,
+            accent2: None,
             tint: None,
+            tint2: None,
             background: None,
             background_opacity: 0.7,
             background_blur: 0.0,
+            background_invert: false,
         }
     }
 }

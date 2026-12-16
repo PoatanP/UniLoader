@@ -41,12 +41,24 @@ fn main() {
         "home@oled",
         "library@bg",
         "settings@bg",
+        "home@grad",
+        "settings@grad",
     ] {
         let ctx = egui::Context::default();
         let mut app = uniloader_ui::app::App::new(&ctx);
-        app.demo(view.trim_end_matches("@bg"), sample_hits());
+        app.demo(view.trim_end_matches("@bg").trim_end_matches("@grad"), sample_hits());
         if view.ends_with("@bg") {
-            app.demo_style(Some([0x8B, 0x5C, 0xF6]), Some(make_backdrop()), 12.0);
+            let colors = uniloader_ui::theme::Colors { accent: Some([0x8B, 0x5C, 0xF6]), ..Default::default() };
+            app.demo_style(colors, Some(make_backdrop()), 12.0);
+        }
+        if view.ends_with("@grad") {
+            let colors = uniloader_ui::theme::Colors {
+                accent: Some([0xFF, 0x5D, 0xA2]),
+                accent2: Some([0x8B, 0x5C, 0xF6]),
+                tint: Some([0x2C, 0x4A, 0xD9]),
+                tint2: Some([0xD9, 0x2C, 0x8A]),
+            };
+            app.demo_style(colors, None, 0.0);
         }
         let mut textures: HashMap<TextureId, Tex> = HashMap::new();
         let mut prims = Vec::new();
