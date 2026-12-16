@@ -17,13 +17,7 @@ fn main() {
         key.as_deref(),
     );
     for h in &r.hits {
-        println!(
-            "[{}] {} by {} ({} downloads)",
-            h.source.label(),
-            h.title,
-            h.author,
-            h.downloads
-        );
+        println!("[{}] {} by {} ({} downloads)", h.source.label(), h.title, h.author, h.downloads);
     }
     for e in &r.errors {
         println!("note: {e}");

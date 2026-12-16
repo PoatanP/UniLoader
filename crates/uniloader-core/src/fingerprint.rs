@@ -2,11 +2,7 @@
 //! with whitespace bytes (tab, LF, CR, space) removed.
 
 pub fn curseforge_fingerprint(data: &[u8]) -> u32 {
-    let filtered: Vec<u8> = data
-        .iter()
-        .copied()
-        .filter(|b| !matches!(b, 9 | 10 | 13 | 32))
-        .collect();
+    let filtered: Vec<u8> = data.iter().copied().filter(|b| !matches!(b, 9 | 10 | 13 | 32)).collect();
     murmur2(&filtered, 1)
 }
 
@@ -55,10 +51,7 @@ mod tests {
 
     #[test]
     fn whitespace_is_ignored() {
-        assert_eq!(
-            curseforge_fingerprint(b"a b\tc\n"),
-            curseforge_fingerprint(b"abc")
-        );
+        assert_eq!(curseforge_fingerprint(b"a b\tc\n"), curseforge_fingerprint(b"abc"));
     }
 
     #[test]

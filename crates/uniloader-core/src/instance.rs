@@ -54,18 +54,9 @@ impl ModEntry {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Origin {
     Created,
-    CurseForgeInstance {
-        original_path: PathBuf,
-    },
-    CurseForgePack {
-        project_id: Option<u64>,
-        file_id: Option<u64>,
-        version: Option<String>,
-    },
-    ModrinthPack {
-        project_id: Option<String>,
-        version_id: Option<String>,
-    },
+    CurseForgeInstance { original_path: PathBuf },
+    CurseForgePack { project_id: Option<u64>, file_id: Option<u64>, version: Option<String> },
+    ModrinthPack { project_id: Option<String>, version_id: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,10 +84,7 @@ pub struct Instance {
 impl Instance {
     pub fn load(dir: &Path) -> Result<Self> {
         let meta = read_json(&dir.join(META_FILE))?;
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            meta,
-        })
+        Ok(Self { dir: dir.to_path_buf(), meta })
     }
 
     pub fn save(&self) -> Result<()> {
@@ -134,9 +122,7 @@ impl Instance {
         }
         let disk_names: HashSet<&str> = on_disk.iter().map(|(n, _)| n.as_str()).collect();
         let before = self.meta.mods.len();
-        self.meta
-            .mods
-            .retain(|m| disk_names.contains(m.file_name.as_str()));
+        self.meta.mods.retain(|m| disk_names.contains(m.file_name.as_str()));
         let mut changed = before != self.meta.mods.len();
         for (name, enabled) in on_disk {
             match self.meta.mods.iter_mut().find(|m| m.file_name == name) {
@@ -184,17 +170,18 @@ pub struct Library {
     pub instance_dirs: Vec<PathBuf>,
     #[serde(default)]
     pub curseforge_api_key: Option<String>,
+    /// Azure app (client) id used for Microsoft sign-in.
+    #[serde(default)]
+    pub msa_client_id: Option<String>,
+    #[serde(default)]
+    pub default_memory_mb: Option<u32>,
     #[serde(skip)]
     path: PathBuf,
 }
 
 impl Library {
     pub fn open(path: PathBuf) -> Result<Self> {
-        let mut lib: Library = if path.exists() {
-            read_json(&path)?
-        } else {
-            Library::default()
-        };
+        let mut lib: Library = if path.exists() { read_json(&path)? } else { Library::default() };
         lib.path = path;
         Ok(lib)
     }

@@ -113,16 +113,10 @@ pub struct CfDependency {
 
 impl CfFile {
     pub fn sha1(&self) -> Option<&str> {
-        self.hashes
-            .iter()
-            .find(|h| h.algo == 1)
-            .map(|h| h.value.as_str())
+        self.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.as_str())
     }
     pub fn required_deps(&self) -> impl Iterator<Item = u64> + '_ {
-        self.dependencies
-            .iter()
-            .filter(|d| d.relation_type == 3)
-            .map(|d| d.mod_id)
+        self.dependencies.iter().filter(|d| d.relation_type == 3).map(|d| d.mod_id)
     }
 }
 
@@ -155,34 +149,16 @@ pub struct CurseForge {
 
 impl CurseForge {
     pub fn new(api_key: impl Into<String>) -> Self {
-        Self {
-            key: api_key.into(),
-        }
+        Self { key: api_key.into() }
     }
 
-    fn get<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        query: &[(&str, String)],
-    ) -> Result<Envelope<T>> {
-        let resp = client()
-            .get(format!("{BASE}{path}"))
-            .header("x-api-key", &self.key)
-            .query(query)
-            .send()?;
+    fn get<T: serde::de::DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<Envelope<T>> {
+        let resp = client().get(format!("{BASE}{path}")).header("x-api-key", &self.key).query(query).send()?;
         check(resp)?.json().map_err(Into::into)
     }
 
-    fn post<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &serde_json::Value,
-    ) -> Result<Envelope<T>> {
-        let resp = client()
-            .post(format!("{BASE}{path}"))
-            .header("x-api-key", &self.key)
-            .json(body)
-            .send()?;
+    fn post<T: serde::de::DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> Result<Envelope<T>> {
+        let resp = client().post(format!("{BASE}{path}")).header("x-api-key", &self.key).json(body).send()?;
         check(resp)?.json().map_err(Into::into)
     }
 
@@ -226,9 +202,7 @@ impl CurseForge {
         if let Some(id) = loader.and_then(LoaderKind::curseforge_id) {
             params.push(("modLoaderType", id.to_string()));
         }
-        let mut files = self
-            .get::<Vec<CfFile>>(&format!("/v1/mods/{mod_id}/files"), &params)?
-            .data;
+        let mut files = self.get::<Vec<CfFile>>(&format!("/v1/mods/{mod_id}/files"), &params)?.data;
         files.sort_by(|a, b| b.file_date.cmp(&a.file_date));
         Ok(files)
     }
@@ -237,21 +211,14 @@ impl CurseForge {
         if file_ids.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .post::<Vec<CfFile>>(
-                "/v1/mods/files",
-                &serde_json::json!({ "fileIds": file_ids }),
-            )?
-            .data)
+        Ok(self.post::<Vec<CfFile>>("/v1/mods/files", &serde_json::json!({ "fileIds": file_ids }))?.data)
     }
 
     pub fn mods(&self, mod_ids: &[u64]) -> Result<Vec<CfMod>> {
         if mod_ids.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .post::<Vec<CfMod>>("/v1/mods", &serde_json::json!({ "modIds": mod_ids }))?
-            .data)
+        Ok(self.post::<Vec<CfMod>>("/v1/mods", &serde_json::json!({ "modIds": mod_ids }))?.data)
     }
 
     /// Identify local jars by fingerprint (see `crate::fingerprint`).
@@ -260,10 +227,7 @@ impl CurseForge {
             return Ok(Vec::new());
         }
         let body = serde_json::json!({ "fingerprints": fingerprints });
-        Ok(self
-            .post::<FingerprintMatches>(&format!("/v1/fingerprints/{MINECRAFT_GAME_ID}"), &body)?
-            .data
-            .exact_matches)
+        Ok(self.post::<FingerprintMatches>(&format!("/v1/fingerprints/{MINECRAFT_GAME_ID}"), &body)?.data.exact_matches)
     }
 }
 

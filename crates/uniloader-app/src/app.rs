@@ -4,6 +4,8 @@ use eframe::egui::{self, Color32, RichText};
 use uniloader_core::catalog::{self, Hit, Kind, Query, Source, Update};
 use uniloader_core::curseforge::{instance_import, manifest};
 use uniloader_core::instance::{Instance, Library, ModSource, Origin};
+use uniloader_core::launch::auth::{self, Accounts, DeviceCode};
+use uniloader_core::launch::{self as launcher, version::GameRoot};
 use uniloader_core::{modrinth, paths};
 
 use crate::jobs::{Jobs, Outcome};
@@ -53,7 +55,12 @@ pub struct App {
     mod_filter: String,
     cf_import: Option<CfImport>,
     settings_key: String,
+    settings_client_id: String,
+    settings_memory: u32,
     instances_root: PathBuf,
+    accounts: Accounts,
+    device_code: Option<DeviceCode>,
+    running_games: usize,
 }
 
 impl App {
@@ -61,14 +68,12 @@ impl App {
         style(&cc.egui_ctx);
         let mut notices = Vec::new();
         let library = Library::open_default().unwrap_or_else(|e| {
-            notices.push(Notice {
-                text: format!("Couldn't read the library file: {e}"),
-                error: true,
-                links: vec![],
-            });
+            notices.push(Notice { text: format!("Couldn't read the library file: {e}"), error: true, links: vec![] });
             Library::default()
         });
         let settings_key = library.curseforge_api_key.clone().unwrap_or_default();
+        let settings_client_id = library.msa_client_id.clone().unwrap_or_default();
+        let settings_memory = library.default_memory_mb.unwrap_or(4096);
         let mut app = Self {
             library,
             instances: Vec::new(),
@@ -92,7 +97,12 @@ impl App {
             mod_filter: String::new(),
             cf_import: None,
             settings_key,
+            settings_client_id,
+            settings_memory,
             instances_root: paths::default_instances_dir(),
+            accounts: Accounts::load(),
+            device_code: None,
+            running_games: 0,
         };
         app.reload();
         if app.instances.is_empty() && app.library.instance_dirs.is_empty() {
@@ -102,10 +112,7 @@ impl App {
     }
 
     fn cf_key(&self) -> Option<String> {
-        self.library
-            .curseforge_api_key
-            .clone()
-            .filter(|k| !k.trim().is_empty())
+        self.library.curseforge_api_key.clone().filter(|k| !k.trim().is_empty())
     }
 
     fn reload(&mut self) {
@@ -126,11 +133,7 @@ impl App {
         self.instances = ok;
         self.selected = sel_dir
             .and_then(|d| self.instances.iter().position(|i| i.dir == d))
-            .or(if self.instances.is_empty() {
-                None
-            } else {
-                Some(0)
-            });
+            .or(if self.instances.is_empty() { None } else { Some(0) });
     }
 
     fn select_dir(&mut self, dir: &PathBuf) {
@@ -142,19 +145,11 @@ impl App {
     }
 
     fn info(&mut self, text: impl Into<String>) {
-        self.notices.push(Notice {
-            text: text.into(),
-            error: false,
-            links: vec![],
-        });
+        self.notices.push(Notice { text: text.into(), error: false, links: vec![] });
     }
 
     fn error(&mut self, text: impl Into<String>) {
-        self.notices.push(Notice {
-            text: text.into(),
-            error: true,
-            links: vec![],
-        });
+        self.notices.push(Notice { text: text.into(), error: true, links: vec![] });
     }
 
     fn save_library(&mut self) {
@@ -210,7 +205,9 @@ impl App {
                 }
                 self.save_library();
                 self.reload();
-                self.info(format!("Imported {added} CurseForge instance(s) ({n} found). Your files stayed where they were."));
+                self.info(format!(
+                    "Imported {added} CurseForge instance(s) ({n} found). Your files stayed where they were."
+                ));
                 for e in errors {
                     self.error(e);
                 }
@@ -221,25 +218,101 @@ impl App {
                 }
                 self.updates = Some((dir, updates));
             }
+            Outcome::DeviceCode(dc) => {
+                let _ = open::that(&dc.verification_uri);
+                self.device_code = Some(dc);
+            }
+            Outcome::SignedIn(acc) => {
+                self.device_code = None;
+                let name = acc.name.clone();
+                self.accounts.upsert(acc);
+                if let Err(e) = self.accounts.save() {
+                    self.error(format!("Couldn't save the account: {e}"));
+                }
+                self.info(format!("Signed in as {name}."));
+            }
+            Outcome::Launched { name } => {
+                self.running_games += 1;
+                self.info(format!("{name} is starting."));
+            }
+            Outcome::GameExited { name, code, log } => {
+                self.running_games = self.running_games.saturating_sub(1);
+                if code.is_some_and(|c| c != 0) {
+                    self.notices.push(Notice {
+                        text: format!(
+                            "{name} closed with an error (code {}). The log may say why:",
+                            code.unwrap_or(-1)
+                        ),
+                        error: true,
+                        links: vec![("Open launch log".into(), log.to_string_lossy().into_owned())],
+                    });
+                }
+            }
             Outcome::Info(s) => self.info(s),
-            Outcome::Error(s) => self.error(s),
+            Outcome::Error(s) => {
+                if self.device_code.is_some() && s.contains("sign") {
+                    self.device_code = None;
+                }
+                self.error(s)
+            }
         }
+    }
+
+    fn play(&mut self, ctx: &egui::Context, inst: Instance) {
+        let Some(client_id) = self.library.msa_client_id.clone().filter(|c| !c.trim().is_empty()) else {
+            self.error("Set up Microsoft sign-in in Settings before playing.");
+            self.tab = Tab::Settings;
+            return;
+        };
+        let Some(acc) = self.accounts.active().cloned() else {
+            self.error("Sign in with your Microsoft account in Settings before playing.");
+            self.tab = Tab::Settings;
+            return;
+        };
+        let memory = self.library.default_memory_mb.unwrap_or(4096);
+        self.jobs.spawn(ctx, &format!("Preparing {}…", inst.meta.name), move |r| {
+            let acc = match auth::refresh_if_needed(&client_id, &acc) {
+                Ok(a) => a,
+                Err(e) => return Outcome::Error(e.to_string()),
+            };
+            // Save refreshed tokens.
+            let mut accounts = Accounts::load();
+            accounts.upsert(acc.clone());
+            let _ = accounts.save();
+            let opts = launcher::LaunchOptions {
+                root: GameRoot::new(paths::game_root_dir()),
+                account: acc,
+                default_memory_mb: memory,
+            };
+            let progress = |s: String| r.progress(s);
+            match launcher::launch(&inst, &opts, &progress) {
+                Ok(mut child) => {
+                    let later = r.later();
+                    let name = inst.meta.name.clone();
+                    let log = inst.dir.join("logs").join("uniloader-launch.log");
+                    std::thread::spawn(move || {
+                        let code = child.wait().ok().and_then(|s| s.code());
+                        later.send(Outcome::GameExited { name, code, log });
+                    });
+                    Outcome::Launched { name: inst.meta.name.clone() }
+                }
+                Err(e) => Outcome::Error(format!("Couldn't start {}: {e}", inst.meta.name)),
+            }
+        });
     }
 
     fn run_search(&mut self, ctx: &egui::Context, append: bool) {
         if !append {
             self.browse.page = 0;
         }
-        let inst = self
-            .selected_instance()
-            .filter(|_| self.browse.match_instance);
+        let inst = self.selected_instance().filter(|_| self.browse.match_instance);
         let q = Query {
             text: self.browse.text.trim().to_string(),
             kind: self.browse.kind,
             game_version: inst.map(|i| i.meta.minecraft_version.clone()),
-            loader: inst.map(|i| i.meta.loader.kind).filter(|k| {
-                *k != uniloader_core::loader::LoaderKind::Vanilla && self.browse.kind == Kind::Mod
-            }),
+            loader: inst
+                .map(|i| i.meta.loader.kind)
+                .filter(|k| *k != uniloader_core::loader::LoaderKind::Vanilla && self.browse.kind == Kind::Mod),
             page: self.browse.page,
             page_size: 20,
             curseforge: self.browse.curseforge,
@@ -247,11 +320,10 @@ impl App {
         };
         self.browse.results_kind = self.browse.kind;
         let key = self.cf_key();
-        self.jobs
-            .spawn(ctx, "Searching…", move |_| Outcome::Search {
-                result: catalog::search(&q, key.as_deref()),
-                append,
-            });
+        self.jobs.spawn(ctx, "Searching…", move |_| Outcome::Search {
+            result: catalog::search(&q, key.as_deref()),
+            append,
+        });
     }
 
     fn install_hit(&mut self, ctx: &egui::Context, hit: Hit) {
@@ -259,56 +331,39 @@ impl App {
         match self.browse.results_kind == Kind::Modpack {
             true => {
                 let root = self.instances_root.clone();
-                self.jobs
-                    .spawn(ctx, &format!("Installing {}…", hit.title), move |r| {
-                        match catalog::install_modpack(&hit, &root, key.as_deref(), |s| {
-                            r.progress(s)
-                        }) {
-                            Ok((inst, report)) => Outcome::Instance {
-                                note: Some(format!("Installed modpack {}.", inst.meta.name)),
-                                inst,
-                                report,
-                            },
-                            Err(e) => {
-                                Outcome::Error(format!("Couldn't install {}: {e}", hit.title))
-                            }
-                        }
-                    });
+                self.jobs.spawn(ctx, &format!("Installing {}…", hit.title), move |r| match catalog::install_modpack(
+                    &hit,
+                    &root,
+                    key.as_deref(),
+                    |s| r.progress(s),
+                ) {
+                    Ok((inst, report)) => {
+                        Outcome::Instance { note: Some(format!("Installed modpack {}.", inst.meta.name)), inst, report }
+                    }
+                    Err(e) => Outcome::Error(format!("Couldn't install {}: {e}", hit.title)),
+                });
             }
             false => {
                 let Some(mut inst) = self.selected_instance().cloned() else {
                     self.error("Pick an instance on the left first.");
                     return;
                 };
-                self.jobs
-                    .spawn(ctx, &format!("Installing {}…", hit.title), move |_| {
-                        match catalog::install_mod(&mut inst, &hit, key.as_deref()) {
-                            Ok(report) => Outcome::Instance {
-                                note: Some(
-                                    if report.installed.is_empty() && report.manual.is_empty() {
-                                        format!(
-                                            "{} is already installed in {}.",
-                                            hit.title, inst.meta.name
-                                        )
-                                    } else {
-                                        format!(
-                                            "Installed {} into {}.",
-                                            report.installed.join(", "),
-                                            inst.meta.name
-                                        )
-                                    },
-                                )
-                                .filter(|_| {
-                                    !report.installed.is_empty() || report.manual.is_empty()
-                                }),
-                                inst,
-                                report,
+                self.jobs.spawn(ctx, &format!("Installing {}…", hit.title), move |_| {
+                    match catalog::install_mod(&mut inst, &hit, key.as_deref()) {
+                        Ok(report) => Outcome::Instance {
+                            note: if !report.installed.is_empty() {
+                                Some(format!("Installed {} into {}.", report.installed.join(", "), inst.meta.name))
+                            } else if report.manual.is_empty() {
+                                Some(format!("{} is already installed in {}.", hit.title, inst.meta.name))
+                            } else {
+                                None
                             },
-                            Err(e) => {
-                                Outcome::Error(format!("Couldn't install {}: {e}", hit.title))
-                            }
-                        }
-                    });
+                            inst,
+                            report,
+                        },
+                        Err(e) => Outcome::Error(format!("Couldn't install {}: {e}", hit.title)),
+                    }
+                });
             }
         }
     }
@@ -319,19 +374,13 @@ impl App {
             if !self.instances.is_empty() || !self.library.instance_dirs.is_empty() {
                 self.info("Couldn't find the CurseForge Instances folder automatically. Use \"Choose folder…\" to point at it.");
             }
-            self.cf_import = Some(CfImport {
-                found: vec![],
-                root: PathBuf::new(),
-            });
+            self.cf_import = Some(CfImport { found: vec![], root: PathBuf::new() });
             return;
         };
         let found = instance_import::scan_instances_root(&root)
             .into_iter()
             .map(|d| {
-                let name = d
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let already = self.library.instance_dirs.contains(&d);
                 (d, name, !already)
             })
@@ -340,27 +389,19 @@ impl App {
     }
 
     fn import_pack_file(&mut self, ctx: &egui::Context) {
-        let Some(file) = rfd::FileDialog::new()
-            .set_title("Import a modpack")
-            .add_filter("Modpack", &["zip", "mrpack"])
-            .pick_file()
+        let Some(file) =
+            rfd::FileDialog::new().set_title("Import a modpack").add_filter("Modpack", &["zip", "mrpack"]).pick_file()
         else {
             return;
         };
         let root = self.instances_root.clone();
         let key = self.cf_key();
         self.jobs.spawn(ctx, "Importing pack…", move |r| {
-            let is_mrpack = file
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mrpack"));
+            let is_mrpack = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mrpack"));
             let result = if is_mrpack {
                 (|| {
-                    let name = file
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let imp =
-                        modrinth::mrpack::import_mrpack(&file, &catalog::unique_dir(&root, &name))?;
+                    let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let imp = modrinth::mrpack::import_mrpack(&file, &catalog::unique_dir(&root, &name))?;
                     modrinth::mrpack::fetch_pending(&imp.pending, |i, n| {
                         r.progress(format!("Downloading files {i}/{n}"))
                     })?;
@@ -375,21 +416,17 @@ impl App {
                     let m = manifest::read_manifest(&file)?;
                     let imp = manifest::import_pack(&file, &catalog::unique_dir(&root, &m.name))?;
                     let mut inst = imp.instance;
-                    let report = catalog::fetch_curseforge_pack_files(
-                        &mut inst,
-                        &imp.pending,
-                        key.as_deref(),
-                        |i, n| r.progress(format!("Downloading mods {i}/{n}")),
-                    )?;
+                    let report =
+                        catalog::fetch_curseforge_pack_files(&mut inst, &imp.pending, key.as_deref(), |i, n| {
+                            r.progress(format!("Downloading mods {i}/{n}"))
+                        })?;
                     Ok::<_, uniloader_core::Error>((inst, report))
                 })()
             };
             match result {
-                Ok((inst, report)) => Outcome::Instance {
-                    note: Some(format!("Imported {}.", inst.meta.name)),
-                    inst,
-                    report,
-                },
+                Ok((inst, report)) => {
+                    Outcome::Instance { note: Some(format!("Imported {}.", inst.meta.name)), inst, report }
+                }
                 Err(e) => Outcome::Error(format!("Couldn't import {}: {e}", file.display())),
             }
         });
@@ -400,28 +437,20 @@ impl App {
     fn ui_notices(&mut self, ui: &mut egui::Ui) {
         let mut close = None;
         for (i, n) in self.notices.iter().enumerate() {
-            let fill = if n.error {
-                Color32::from_rgb(70, 30, 30)
-            } else {
-                Color32::from_rgb(30, 50, 45)
-            };
-            egui::Frame::new()
-                .fill(fill)
-                .inner_margin(8.0)
-                .corner_radius(6.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(&n.text);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
-                                close = Some(i);
-                            }
-                        });
+            let fill = if n.error { Color32::from_rgb(70, 30, 30) } else { Color32::from_rgb(30, 50, 45) };
+            egui::Frame::new().fill(fill).inner_margin(8.0).corner_radius(6.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(&n.text);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() {
+                            close = Some(i);
+                        }
                     });
-                    for (name, url) in &n.links {
-                        ui.hyperlink_to(name, url);
-                    }
                 });
+                for (name, url) in &n.links {
+                    ui.hyperlink_to(name, url);
+                }
+            });
             ui.add_space(4.0);
         }
         if let Some(i) = close {
@@ -449,7 +478,8 @@ impl App {
             }
             for (i, inst) in self.instances.iter().enumerate() {
                 let sel = self.selected == Some(i);
-                let text = format!("{}\n{} · {}", inst.meta.name, inst.meta.minecraft_version, inst.meta.loader.label());
+                let text =
+                    format!("{}\n{} · {}", inst.meta.name, inst.meta.minecraft_version, inst.meta.loader.label());
                 if ui.add_sized([ui.available_width(), 38.0], egui::Button::selectable(sel, text)).clicked() {
                     clicked = Some(i);
                 }
@@ -471,27 +501,26 @@ impl App {
         let inst = self.instances[idx].clone();
         ui.horizontal(|ui| {
             ui.heading(&inst.meta.name);
-            ui.weak(format!(
-                "Minecraft {} · {}",
-                inst.meta.minecraft_version,
-                inst.meta.loader.label()
-            ));
+            ui.weak(format!("Minecraft {} · {}", inst.meta.minecraft_version, inst.meta.loader.label()));
         });
         ui.weak(inst.dir.display().to_string());
         ui.add_space(4.0);
         let busy = self.jobs.busy();
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled(false, egui::Button::new(RichText::new("▶ Play").strong()))
-                .on_disabled_hover_text("The launcher is the next milestone. For now, play from your usual launcher.");
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new("▶ Play").strong())).clicked() {
+                self.play(&ctx, inst.clone());
+            }
             if ui.button("Open folder").clicked() {
                 let _ = open::that(&inst.dir);
             }
             if ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked() {
                 let key = self.cf_key();
                 let i2 = inst.clone();
-                self.jobs.spawn(&ctx, "Checking for updates…", move |_| match catalog::check_updates(&i2, key.as_deref()) {
-                    Ok(updates) => Outcome::Updates { dir: i2.dir.clone(), updates },
-                    Err(e) => Outcome::Error(format!("Update check failed: {e}")),
+                self.jobs.spawn(&ctx, "Checking for updates…", move |_| {
+                    match catalog::check_updates(&i2, key.as_deref()) {
+                        Ok(updates) => Outcome::Updates { dir: i2.dir.clone(), updates },
+                        Err(e) => Outcome::Error(format!("Update check failed: {e}")),
+                    }
                 });
             }
             let locals = inst.meta.mods.iter().filter(|m| m.source == ModSource::Local).count();
@@ -503,9 +532,15 @@ impl App {
             {
                 let key = self.cf_key();
                 let mut i2 = inst.clone();
-                self.jobs.spawn(&ctx, "Identifying mods…", move |_| match catalog::identify_local_mods(&mut i2, key.as_deref()) {
-                    Ok(n) => Outcome::Instance { note: Some(format!("Identified {n} of {locals} mod(s).")), inst: i2, report: Default::default() },
-                    Err(e) => Outcome::Error(format!("Couldn't identify mods: {e}")),
+                self.jobs.spawn(&ctx, "Identifying mods…", move |_| {
+                    match catalog::identify_local_mods(&mut i2, key.as_deref()) {
+                        Ok(n) => Outcome::Instance {
+                            note: Some(format!("Identified {n} of {locals} mod(s).")),
+                            inst: i2,
+                            report: Default::default(),
+                        },
+                        Err(e) => Outcome::Error(format!("Couldn't identify mods: {e}")),
+                    }
                 });
             }
             if ui.button("Export CurseForge zip…").clicked() {
@@ -528,7 +563,11 @@ impl App {
                     });
                 }
             }
-            if ui.button("Remove from list").on_hover_text("Forgets this instance. Files on disk are not deleted.").clicked() {
+            if ui
+                .button("Remove from list")
+                .on_hover_text("Forgets this instance. Files on disk are not deleted.")
+                .clicked()
+            {
                 self.library.forget(&inst.dir);
                 self.save_library();
                 self.reload();
@@ -542,22 +581,14 @@ impl App {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.strong(format!("{} update(s) available", updates.len()));
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Update all"))
-                            .clicked()
-                        {
+                        if ui.add_enabled(!busy, egui::Button::new("Update all")).clicked() {
                             let mut i2 = inst.clone();
                             let ups = updates.clone();
                             self.updates = None;
                             self.jobs.spawn(&ctx, "Updating mods…", move |r| {
                                 let mut errs = Vec::new();
                                 for (n, u) in ups.iter().enumerate() {
-                                    r.progress(format!(
-                                        "Updating {} ({}/{})",
-                                        u.title,
-                                        n + 1,
-                                        ups.len()
-                                    ));
+                                    r.progress(format!("Updating {} ({}/{})", u.title, n + 1, ups.len()));
                                     if let Err(e) = catalog::apply_update(&mut i2, u) {
                                         errs.push(e.to_string());
                                     }
@@ -572,11 +603,7 @@ impl App {
                                         errs.join("; ")
                                     )
                                 };
-                                Outcome::Instance {
-                                    inst: i2,
-                                    report: Default::default(),
-                                    note: Some(note),
-                                }
+                                Outcome::Instance { inst: i2, report: Default::default(), note: Some(note) }
                             });
                         }
                     });
@@ -590,11 +617,7 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.strong(format!("Mods ({})", inst.meta.mods.len()));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.mod_filter)
-                    .hint_text("Filter")
-                    .desired_width(180.0),
-            );
+            ui.add(egui::TextEdit::singleline(&mut self.mod_filter).hint_text("Filter").desired_width(180.0));
             if ui.button("Add mods").clicked() {
                 self.tab = Tab::Browse;
                 self.browse.kind = Kind::Mod;
@@ -603,49 +626,40 @@ impl App {
         ui.separator();
         let filter = self.mod_filter.to_lowercase();
         let mut toggle: Option<(String, bool)> = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("mods")
-                    .striped(true)
-                    .num_columns(3)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        for m in &inst.meta.mods {
-                            if !filter.is_empty()
-                                && !m.title().to_lowercase().contains(&filter)
-                                && !m.file_name.to_lowercase().contains(&filter)
-                            {
-                                continue;
-                            }
-                            let mut on = m.enabled;
-                            if ui.checkbox(&mut on, "").on_hover_text("Enabled").changed() {
-                                toggle = Some((m.file_name.clone(), on));
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(m.title());
-                                if m.display_name.is_some() {
-                                    ui.weak(&m.file_name);
-                                }
-                            });
-                            ui.weak(match m.source {
-                                ModSource::CurseForge { .. } => "CurseForge",
-                                ModSource::Modrinth { .. } => "Modrinth",
-                                ModSource::Local => "Local file",
-                            });
-                            ui.end_row();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("mods").striped(true).num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+                for m in &inst.meta.mods {
+                    if !filter.is_empty()
+                        && !m.title().to_lowercase().contains(&filter)
+                        && !m.file_name.to_lowercase().contains(&filter)
+                    {
+                        continue;
+                    }
+                    let mut on = m.enabled;
+                    if ui.checkbox(&mut on, "").on_hover_text("Enabled").changed() {
+                        toggle = Some((m.file_name.clone(), on));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(m.title());
+                        if m.display_name.is_some() {
+                            ui.weak(&m.file_name);
                         }
                     });
+                    ui.weak(match m.source {
+                        ModSource::CurseForge { .. } => "CurseForge",
+                        ModSource::Modrinth { .. } => "Modrinth",
+                        ModSource::Local => "Local file",
+                    });
+                    ui.end_row();
+                }
             });
+        });
         if let Some((name, on)) = toggle {
             if let Err(e) = self.instances[idx].set_mod_enabled(&name, on) {
                 self.error(format!("Couldn't change {name}: {e}"));
             }
         }
-        if let Origin::CurseForgePack {
-            version: Some(v), ..
-        } = &inst.meta.origin
-        {
+        if let Origin::CurseForgePack { version: Some(v), .. } = &inst.meta.origin {
             ui.weak(format!("From CurseForge modpack, version {v}"));
         }
     }
@@ -690,7 +704,11 @@ impl App {
         let mut install = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.browse.hits.is_empty() {
-                ui.weak(if self.browse.searched { "No results." } else { "Search for a mod or modpack. Press Enter with an empty box to see popular ones." });
+                ui.weak(if self.browse.searched {
+                    "No results."
+                } else {
+                    "Search for a mod or modpack. Press Enter with an empty box to see popular ones."
+                });
             }
             for (i, h) in self.browse.hits.iter().enumerate() {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -709,7 +727,8 @@ impl App {
                             ui.label(&h.summary);
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if self.browse.results_kind == Kind::Modpack { "Install pack" } else { "Install" };
+                            let label =
+                                if self.browse.results_kind == Kind::Modpack { "Install pack" } else { "Install" };
                             if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
                                 install = Some(i);
                             }
@@ -720,7 +739,11 @@ impl App {
                     });
                 });
             }
-            if self.browse.searched && (self.browse.hits.len() as u64) < self.browse.total && !busy && ui.button("Load more").clicked() {
+            if self.browse.searched
+                && (self.browse.hits.len() as u64) < self.browse.total
+                && !busy
+                && ui.button("Load more").clicked()
+            {
                 self.browse.page += 1;
                 self.run_search(&ctx, true);
             }
@@ -738,11 +761,7 @@ impl App {
         ui.label("Needed to search and download from CurseForge. Modrinth works without one. Get a free key at:");
         ui.hyperlink("https://console.curseforge.com/");
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.settings_key)
-                    .password(true)
-                    .desired_width(360.0),
-            );
+            ui.add(egui::TextEdit::singleline(&mut self.settings_key).password(true).desired_width(360.0));
             if ui.button("Save").clicked() {
                 let k = self.settings_key.trim().to_string();
                 self.library.curseforge_api_key = (!k.is_empty()).then_some(k);
@@ -750,6 +769,75 @@ impl App {
                 self.info("Saved.");
             }
         });
+        ui.add_space(12.0);
+        ui.strong("Microsoft account");
+        let ctx = ui.ctx().clone();
+        match self.accounts.active().map(|a| (a.name.clone(), a.uuid.clone())) {
+            Some((name, uuid)) => {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Signed in as {name}"));
+                    if ui.button("Sign out").clicked() {
+                        self.accounts.remove(&uuid);
+                        let _ = self.accounts.save();
+                    }
+                });
+            }
+            None => {
+                ui.label("Sign in to play. This needs an Azure app id that Mojang has approved for Minecraft (see the README for how to get one).");
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Azure app id");
+            ui.add(egui::TextEdit::singleline(&mut self.settings_client_id).desired_width(300.0));
+            if ui.button("Save").clicked() {
+                let c = self.settings_client_id.trim().to_string();
+                self.library.msa_client_id = (!c.is_empty()).then_some(c);
+                self.save_library();
+            }
+        });
+        if let Some(dc) = &self.device_code {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label("In the browser window that opened, enter this code:");
+                ui.horizontal(|ui| {
+                    ui.heading(RichText::new(&dc.user_code).monospace().strong());
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(dc.user_code.clone());
+                    }
+                });
+                ui.hyperlink(&dc.verification_uri);
+                ui.weak("Waiting for you to finish signing in…");
+            });
+        } else if ui
+            .add_enabled(!self.settings_client_id.trim().is_empty(), egui::Button::new("Sign in with Microsoft"))
+            .clicked()
+        {
+            let client_id = self.settings_client_id.trim().to_string();
+            self.library.msa_client_id = Some(client_id.clone());
+            self.save_library();
+            self.jobs.spawn_quiet(&ctx, move |r| {
+                let dc = match auth::start_device_code(&client_id) {
+                    Ok(dc) => dc,
+                    Err(e) => return Outcome::Error(format!("Microsoft sign-in failed: {e}")),
+                };
+                r.send(Outcome::DeviceCode(dc.clone()));
+                match auth::finish_device_code(&client_id, &dc) {
+                    Ok(acc) => Outcome::SignedIn(acc),
+                    Err(e) => Outcome::Error(format!("Microsoft sign-in failed: {e}")),
+                }
+            });
+        }
+
+        ui.add_space(12.0);
+        ui.strong("Memory");
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut self.settings_memory, 1024..=32768).step_by(512.0).suffix(" MB"));
+            if ui.button("Save").clicked() {
+                self.library.default_memory_mb = Some(self.settings_memory);
+                self.save_library();
+            }
+        });
+        ui.weak("Used for instances that don't set their own. Imported CurseForge instances keep their setting.");
+
         ui.add_space(12.0);
         ui.strong("New instances and modpacks go to");
         ui.horizontal(|ui| {
@@ -760,10 +848,7 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        ui.weak(format!(
-            "UniLoader {} · no ads, no accounts, no tracking.",
-            env!("CARGO_PKG_VERSION")
-        ));
+        ui.weak(format!("UniLoader {} · no ads, no accounts, no tracking.", env!("CARGO_PKG_VERSION")));
     }
 
     fn ui_cf_import(&mut self, ctx: &egui::Context) {
@@ -798,16 +883,10 @@ impl App {
             }
         });
         if choose {
-            if let Some(dir) = rfd::FileDialog::new()
-                .set_title("CurseForge Instances folder")
-                .pick_folder()
-            {
+            if let Some(dir) = rfd::FileDialog::new().set_title("CurseForge Instances folder").pick_folder() {
                 // Accept either the Instances folder or a single instance folder.
                 if instance_import::is_curseforge_instance(&dir) {
-                    let name = dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.cf_import = Some(CfImport {
                         root: dir.parent().map(PathBuf::from).unwrap_or_default(),
                         found: vec![(dir, name, true)],
@@ -820,19 +899,18 @@ impl App {
         }
         if let Some(dirs) = start {
             self.cf_import = None;
-            self.jobs
-                .spawn(ctx, "Importing CurseForge instances…", move |r| {
-                    let mut ok = Vec::new();
-                    let mut errors = Vec::new();
-                    for (i, d) in dirs.iter().enumerate() {
-                        r.progress(format!("Importing {}/{}", i + 1, dirs.len()));
-                        match instance_import::adopt(d) {
-                            Ok(_) => ok.push(d.clone()),
-                            Err(e) => errors.push(format!("Couldn't import {}: {e}", d.display())),
-                        }
+            self.jobs.spawn(ctx, "Importing CurseForge instances…", move |r| {
+                let mut ok = Vec::new();
+                let mut errors = Vec::new();
+                for (i, d) in dirs.iter().enumerate() {
+                    r.progress(format!("Importing {}/{}", i + 1, dirs.len()));
+                    match instance_import::adopt(d) {
+                        Ok(_) => ok.push(d.clone()),
+                        Err(e) => errors.push(format!("Couldn't import {}: {e}", d.display())),
                     }
-                    Outcome::Adopted { dirs: ok, errors }
-                });
+                }
+                Outcome::Adopted { dirs: ok, errors }
+            });
             return;
         }
         if !open {
@@ -854,15 +932,15 @@ impl eframe::App for App {
                     ui.spinner();
                     ui.label(s);
                 }
+                None if self.running_games > 0 => {
+                    ui.label(format!("Minecraft running ({})", self.running_games));
+                }
                 None => {
                     ui.weak("Ready");
                 }
             });
         });
-        egui::Panel::left("instances")
-            .resizable(true)
-            .default_size(250.0)
-            .show(ui, |ui| self.ui_sidebar(ui));
+        egui::Panel::left("instances").resizable(true).default_size(250.0).show(ui, |ui| self.ui_sidebar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Instance, "Instance");

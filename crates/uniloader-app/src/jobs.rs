@@ -7,10 +7,11 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use eframe::egui;
 use uniloader_core::catalog::{InstallReport, SearchResult, Update};
 use uniloader_core::instance::Instance;
+use uniloader_core::launch::auth::{Account, DeviceCode};
 
 pub enum Msg {
     Progress(String),
-    Done(Outcome),
+    Done(Box<Outcome>, bool),
 }
 
 pub enum Outcome {
@@ -32,6 +33,16 @@ pub enum Outcome {
         dir: PathBuf,
         updates: Vec<Update>,
     },
+    DeviceCode(DeviceCode),
+    SignedIn(Account),
+    Launched {
+        name: String,
+    },
+    GameExited {
+        name: String,
+        code: Option<i32>,
+        log: PathBuf,
+    },
     Info(String),
     Error(String),
 }
@@ -46,12 +57,7 @@ pub struct Jobs {
 impl Jobs {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Self {
-            tx,
-            rx,
-            running: 0,
-            status: None,
-        }
+        Self { tx, rx, running: 0, status: None }
     }
 
     pub fn busy(&self) -> bool {
@@ -64,16 +70,27 @@ impl Jobs {
     {
         self.running += 1;
         self.status = Some(label.to_string());
-        let reporter = Reporter {
-            tx: self.tx.clone(),
-            ctx: ctx.clone(),
-        };
+        self.start(ctx, true, f);
+    }
+
+    /// Background work that doesn't block the UI or show a spinner
+    /// (waiting for sign-in, watching a running game).
+    pub fn spawn_quiet<F>(&mut self, ctx: &egui::Context, f: F)
+    where
+        F: FnOnce(&Reporter) -> Outcome + Send + 'static,
+    {
+        self.start(ctx, false, f);
+    }
+
+    fn start<F>(&mut self, ctx: &egui::Context, counted: bool, f: F)
+    where
+        F: FnOnce(&Reporter) -> Outcome + Send + 'static,
+    {
+        let reporter = Reporter { tx: self.tx.clone(), ctx: ctx.clone(), counted };
         std::thread::spawn(move || {
             let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&reporter)))
-                .unwrap_or_else(|_| {
-                    Outcome::Error("Something went wrong (internal error).".into())
-                });
-            let _ = reporter.tx.send(Msg::Done(out));
+                .unwrap_or_else(|_| Outcome::Error("Something went wrong (internal error).".into()));
+            let _ = reporter.tx.send(Msg::Done(Box::new(out), counted));
             reporter.ctx.request_repaint();
         });
     }
@@ -83,12 +100,14 @@ impl Jobs {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Progress(s) => self.status = Some(s),
-                Msg::Done(o) => {
-                    self.running = self.running.saturating_sub(1);
-                    if self.running == 0 {
-                        self.status = None;
+                Msg::Done(o, counted) => {
+                    if counted {
+                        self.running = self.running.saturating_sub(1);
+                        if self.running == 0 {
+                            self.status = None;
+                        }
                     }
-                    out.push(o);
+                    out.push(*o);
                 }
             }
         }
@@ -99,11 +118,40 @@ impl Jobs {
 pub struct Reporter {
     tx: Sender<Msg>,
     ctx: egui::Context,
+    counted: bool,
 }
 
 impl Reporter {
     pub fn progress(&self, s: impl Into<String>) {
-        let _ = self.tx.send(Msg::Progress(s.into()));
+        if self.counted {
+            let _ = self.tx.send(Msg::Progress(s.into()));
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Send an extra result before the job finishes (e.g. "game started",
+    /// then later "game exited").
+    pub fn send(&self, o: Outcome) {
+        let _ = self.tx.send(Msg::Done(Box::new(o), false));
         self.ctx.request_repaint();
+    }
+}
+
+/// A handle that can deliver one result after the job itself has finished.
+pub struct Later {
+    tx: Sender<Msg>,
+    ctx: egui::Context,
+}
+
+impl Later {
+    pub fn send(self, o: Outcome) {
+        let _ = self.tx.send(Msg::Done(Box::new(o), false));
+        self.ctx.request_repaint();
+    }
+}
+
+impl Reporter {
+    pub fn later(&self) -> Later {
+        Later { tx: self.tx.clone(), ctx: self.ctx.clone() }
     }
 }

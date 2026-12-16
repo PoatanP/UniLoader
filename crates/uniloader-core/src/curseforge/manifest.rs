@@ -89,10 +89,7 @@ pub fn read_manifest(zip_path: &Path) -> Result<Manifest> {
     let mut buf = Vec::new();
     entry.read_to_end(&mut buf).at(zip_path)?;
     let buf = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
-    serde_json::from_slice(buf).map_err(|source| Error::Json {
-        path: zip_path.into(),
-        source,
-    })
+    serde_json::from_slice(buf).map_err(|source| Error::Json { path: zip_path.into(), source })
 }
 
 /// Result of unpacking a pack: the new instance plus the CurseForge files
@@ -149,28 +146,15 @@ pub fn import_pack(zip_path: &Path, target_dir: &Path) -> Result<PackImport> {
         java_args: None,
         java_path: None,
     };
-    let mut instance = Instance {
-        dir: target_dir.to_path_buf(),
-        meta,
-    };
+    let mut instance = Instance { dir: target_dir.to_path_buf(), meta };
     instance.sync_mods_folder()?;
     instance.save()?;
-    Ok(PackImport {
-        instance,
-        pending: manifest.files,
-    })
+    Ok(PackImport { instance, pending: manifest.files })
 }
 
 /// Folders (relative to the instance) included as overrides by default.
-pub const DEFAULT_OVERRIDES: &[&str] = &[
-    "config",
-    "defaultconfigs",
-    "kubejs",
-    "scripts",
-    "resourcepacks",
-    "shaderpacks",
-    "options.txt",
-];
+pub const DEFAULT_OVERRIDES: &[&str] =
+    &["config", "defaultconfigs", "kubejs", "scripts", "resourcepacks", "shaderpacks", "options.txt"];
 
 pub struct ExportOptions {
     pub version: String,
@@ -199,14 +183,9 @@ pub fn export_pack(inst: &Instance, out_path: &Path, opts: &ExportOptions) -> Re
             continue;
         }
         match m.source {
-            ModSource::CurseForge {
-                project_id,
-                file_id,
-            } => files.push(ManifestFile {
-                project_id,
-                file_id,
-                required: true,
-            }),
+            ModSource::CurseForge { project_id, file_id } => {
+                files.push(ManifestFile { project_id, file_id, required: true })
+            }
             _ => bundled_mods.push(m.file_name.clone()),
         }
     }
@@ -232,26 +211,17 @@ pub fn export_pack(inst: &Instance, out_path: &Path, opts: &ExportOptions) -> Re
     let mut zip = zip::ZipWriter::new(file);
     let o = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("manifest.json", o)?;
-    zip.write_all(&serde_json::to_vec_pretty(&manifest).expect("serializable"))
-        .at(out_path)?;
+    zip.write_all(&serde_json::to_vec_pretty(&manifest).expect("serializable")).at(out_path)?;
 
     for name in &bundled_mods {
-        add_file(
-            &mut zip,
-            &inst.mods_dir().join(name),
-            &format!("overrides/mods/{name}"),
-            o,
-        )?;
+        add_file(&mut zip, &inst.mods_dir().join(name), &format!("overrides/mods/{name}"), o)?;
     }
     for rel in &opts.include {
         let src = inst.dir.join(rel);
         if src.is_file() {
             add_file(&mut zip, &src, &zip_name("overrides", rel), o)?;
         } else if src.is_dir() {
-            for e in walkdir::WalkDir::new(&src)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
+            for e in walkdir::WalkDir::new(&src).into_iter().filter_map(|e| e.ok()) {
                 if !e.file_type().is_file() {
                     continue;
                 }
@@ -265,10 +235,7 @@ pub fn export_pack(inst: &Instance, out_path: &Path, opts: &ExportOptions) -> Re
 }
 
 fn zip_name(prefix: &str, rel: &Path) -> String {
-    let parts: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     format!("{prefix}/{}", parts.join("/"))
 }
 
@@ -307,18 +274,12 @@ mod tests {
             meta: InstanceMeta {
                 name: "Test Pack".into(),
                 minecraft_version: "1.20.1".into(),
-                loader: Loader {
-                    kind: LoaderKind::Forge,
-                    version: "47.2.0".into(),
-                },
+                loader: Loader { kind: LoaderKind::Forge, version: "47.2.0".into() },
                 mods: vec![
                     ModEntry {
                         file_name: "jei.jar".into(),
                         display_name: Some("JEI".into()),
-                        source: ModSource::CurseForge {
-                            project_id: 238222,
-                            file_id: 4712866,
-                        },
+                        source: ModSource::CurseForge { project_id: 238222, file_id: 4712866 },
                         enabled: true,
                     },
                     ModEntry {
@@ -341,20 +302,10 @@ mod tests {
 
         let dst = tmp.path().join("dst");
         let imp = import_pack(&zip_path, &dst).unwrap();
-        assert_eq!(
-            imp.pending,
-            vec![ManifestFile {
-                project_id: 238222,
-                file_id: 4712866,
-                required: true
-            }]
-        );
+        assert_eq!(imp.pending, vec![ManifestFile { project_id: 238222, file_id: 4712866, required: true }]);
         assert_eq!(imp.instance.meta.loader.kind, LoaderKind::Forge);
         assert!(dst.join("mods/mine.jar").is_file());
         assert!(dst.join("config/sub/a.toml").is_file());
-        assert!(
-            !dst.join("saves").exists(),
-            "worlds are not exported by default"
-        );
+        assert!(!dst.join("saves").exists(), "worlds are not exported by default");
     }
 }

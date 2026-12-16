@@ -7,6 +7,7 @@ pub mod error;
 pub mod fingerprint;
 pub mod http;
 pub mod instance;
+pub mod launch;
 pub mod loader;
 pub mod modrinth;
 pub mod paths;

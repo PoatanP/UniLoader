@@ -54,10 +54,7 @@ pub struct Loader {
 
 impl Loader {
     pub fn vanilla() -> Self {
-        Self {
-            kind: LoaderKind::Vanilla,
-            version: String::new(),
-        }
+        Self { kind: LoaderKind::Vanilla, version: String::new() }
     }
 
     /// Parse CurseForge loader ids such as `forge-47.2.0`, `neoforge-20.4.237`,
@@ -73,11 +70,7 @@ impl Loader {
         };
         let version = match kind {
             // Fabric/Quilt instance ids append the game version; drop it.
-            LoaderKind::Fabric | LoaderKind::Quilt => rest
-                .split_once('-')
-                .map(|(v, _)| v)
-                .unwrap_or(rest)
-                .to_string(),
+            LoaderKind::Fabric | LoaderKind::Quilt => rest.split_once('-').map(|(v, _)| v).unwrap_or(rest).to_string(),
             _ => rest.to_string(),
         };
         Some(Self { kind, version })
@@ -113,10 +106,7 @@ mod tests {
         let f = Loader::from_curseforge_id("forge-47.2.0").unwrap();
         assert_eq!((f.kind, f.version.as_str()), (LoaderKind::Forge, "47.2.0"));
         let fa = Loader::from_curseforge_id("fabric-0.15.7-1.20.1").unwrap();
-        assert_eq!(
-            (fa.kind, fa.version.as_str()),
-            (LoaderKind::Fabric, "0.15.7")
-        );
+        assert_eq!((fa.kind, fa.version.as_str()), (LoaderKind::Fabric, "0.15.7"));
         let n = Loader::from_curseforge_id("neoforge-20.4.237").unwrap();
         assert_eq!(n.to_curseforge_id().unwrap(), "neoforge-20.4.237");
         assert!(Loader::from_curseforge_id("vanilla").is_none());

@@ -92,10 +92,7 @@ pub struct Dependency {
 
 impl Version {
     pub fn primary_file(&self) -> Option<&VersionFile> {
-        self.files
-            .iter()
-            .find(|f| f.primary)
-            .or_else(|| self.files.first())
+        self.files.iter().find(|f| f.primary).or_else(|| self.files.first())
     }
 }
 
@@ -127,26 +124,12 @@ impl Modrinth {
             ("query", q.text.clone()),
             ("offset", q.offset.to_string()),
             ("limit", q.limit.clamp(1, 100).to_string()),
-            (
-                "index",
-                if q.text.is_empty() {
-                    "downloads"
-                } else {
-                    "relevance"
-                }
-                .to_string(),
-            ),
+            ("index", if q.text.is_empty() { "downloads" } else { "relevance" }.to_string()),
         ];
         if !facets.is_empty() {
             params.push(("facets", serde_json::to_string(&facets).expect("json")));
         }
-        let resp: SearchResponse = check(
-            client()
-                .get(format!("{BASE}/search"))
-                .query(&params)
-                .send()?,
-        )?
-        .json()?;
+        let resp: SearchResponse = check(client().get(format!("{BASE}/search")).query(&params).send()?)?.json()?;
         Ok((resp.hits, resp.total_hits))
     }
 
@@ -163,13 +146,8 @@ impl Modrinth {
         if let Some(l) = loader.and_then(LoaderKind::modrinth_name) {
             params.push(("loaders", serde_json::to_string(&[l]).expect("json")));
         }
-        let mut v: Vec<Version> = check(
-            client()
-                .get(format!("{BASE}/project/{project}/version"))
-                .query(&params)
-                .send()?,
-        )?
-        .json()?;
+        let mut v: Vec<Version> =
+            check(client().get(format!("{BASE}/project/{project}/version")).query(&params).send()?)?.json()?;
         v.sort_by(|a, b| b.date_published.cmp(&a.date_published));
         Ok(v)
     }
@@ -184,13 +162,7 @@ impl Modrinth {
             return Ok(HashMap::new());
         }
         let body = serde_json::json!({ "hashes": hashes, "algorithm": "sha1" });
-        Ok(check(
-            client()
-                .post(format!("{BASE}/version_files"))
-                .json(&body)
-                .send()?,
-        )?
-        .json()?)
+        Ok(check(client().post(format!("{BASE}/version_files")).json(&body).send()?)?.json()?)
     }
 
     /// Latest compatible version for each SHA-1, used for updates.
@@ -209,13 +181,7 @@ impl Modrinth {
             "loaders": loaders,
             "game_versions": [game_version],
         });
-        Ok(check(
-            client()
-                .post(format!("{BASE}/version_files/update"))
-                .json(&body)
-                .send()?,
-        )?
-        .json()?)
+        Ok(check(client().post(format!("{BASE}/version_files/update")).json(&body).send()?)?.json()?)
     }
 }
 
@@ -227,9 +193,6 @@ fn check(resp: reqwest::blocking::Response) -> Result<reqwest::blocking::Respons
     if resp.status().is_success() {
         Ok(resp)
     } else {
-        Err(Error::Other(format!(
-            "Modrinth API returned HTTP {}",
-            resp.status().as_u16()
-        )))
+        Err(Error::Other(format!("Modrinth API returned HTTP {}", resp.status().as_u16())))
     }
 }

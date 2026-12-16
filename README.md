@@ -27,6 +27,25 @@ Some CurseForge authors don't allow their files to be downloaded by other apps.
 UniLoader respects that: those mods are listed with a link to their page so you
 can download them yourself and drop them into the instance's `mods` folder.
 
+## Playing (Microsoft sign-in)
+
+UniLoader launches the game itself: it downloads the right Java from Mojang,
+installs Fabric, Quilt, Forge or NeoForge, and starts Minecraft with your
+account. Shared game files live in `%APPDATA%\UniLoader\game`; each
+instance folder is its own game directory (mods, configs, saves).
+
+Microsoft only lets approved apps sign in to Minecraft, so you need your own
+app id once:
+
+1. In the Azure portal, go to **App registrations → New registration**.
+   Choose "Personal Microsoft accounts only". Under **Authentication**, turn on
+   "Allow public client flows". Copy the **Application (client) ID**.
+2. Ask Mojang to allow that id for the Minecraft API using their review form
+   (<https://aka.ms/mce-reviewappid>). Approval can take a while.
+3. Paste the id into UniLoader → Settings → Microsoft account, and sign in.
+
+Tokens are stored only on your PC in `%APPDATA%\UniLoader\accounts.json`.
+
 ## Building
 
 ```

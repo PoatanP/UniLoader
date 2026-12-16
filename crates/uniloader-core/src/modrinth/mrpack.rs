@@ -36,11 +36,7 @@ pub struct IndexFile {
 
 impl IndexFile {
     pub fn client_side(&self) -> bool {
-        self.env
-            .as_ref()
-            .and_then(|e| e.get("client"))
-            .map(|v| v != "unsupported")
-            .unwrap_or(true)
+        self.env.as_ref().and_then(|e| e.get("client")).map(|v| v != "unsupported").unwrap_or(true)
     }
 }
 
@@ -72,10 +68,7 @@ pub fn import_mrpack(pack: &Path, target_dir: &Path) -> Result<MrpackImport> {
         let mut e = zip.by_name("modrinth.index.json")?;
         let mut buf = Vec::new();
         e.read_to_end(&mut buf).at(pack)?;
-        serde_json::from_slice(&buf).map_err(|source| Error::Json {
-            path: pack.into(),
-            source,
-        })?
+        serde_json::from_slice(&buf).map_err(|source| Error::Json { path: pack.into(), source })?
     };
     std::fs::create_dir_all(target_dir).at(target_dir)?;
 
@@ -103,10 +96,8 @@ pub fn import_mrpack(pack: &Path, target_dir: &Path) -> Result<MrpackImport> {
     }
 
     let deps = &index.dependencies;
-    let minecraft_version = deps
-        .get("minecraft")
-        .cloned()
-        .ok_or_else(|| Error::Other("mrpack has no minecraft dependency".into()))?;
+    let minecraft_version =
+        deps.get("minecraft").cloned().ok_or_else(|| Error::Other("mrpack has no minecraft dependency".into()))?;
     let loader = [
         ("neoforge", LoaderKind::NeoForge),
         ("forge", LoaderKind::Forge),
@@ -114,12 +105,7 @@ pub fn import_mrpack(pack: &Path, target_dir: &Path) -> Result<MrpackImport> {
         ("quilt-loader", LoaderKind::Quilt),
     ]
     .iter()
-    .find_map(|(k, kind)| {
-        deps.get(*k).map(|v| Loader {
-            kind: *kind,
-            version: v.clone(),
-        })
-    })
+    .find_map(|(k, kind)| deps.get(*k).map(|v| Loader { kind: *kind, version: v.clone() }))
     .unwrap_or_else(Loader::vanilla);
 
     let pending = index
@@ -148,10 +134,7 @@ pub fn import_mrpack(pack: &Path, target_dir: &Path) -> Result<MrpackImport> {
         java_args: None,
         java_path: None,
     };
-    let mut instance = Instance {
-        dir: target_dir.to_path_buf(),
-        meta,
-    };
+    let mut instance = Instance { dir: target_dir.to_path_buf(), meta };
     instance.sync_mods_folder()?;
     instance.save()?;
     Ok(MrpackImport { instance, pending })

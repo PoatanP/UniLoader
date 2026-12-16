@@ -2,9 +2,12 @@ use std::path::PathBuf;
 
 /// Where UniLoader keeps its own config and library index.
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("UniLoader")
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("UniLoader")
+}
+
+/// Shared game files (versions, libraries, assets, Java runtimes).
+pub fn game_root_dir() -> PathBuf {
+    data_dir().join("game")
 }
 
 /// Default folder for instances UniLoader creates itself.
@@ -18,12 +21,7 @@ pub fn curseforge_instance_dir_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(home) = dirs::home_dir() {
         out.push(home.join("curseforge").join("minecraft").join("Instances"));
-        out.push(
-            home.join("Documents")
-                .join("Curse")
-                .join("Minecraft")
-                .join("Instances"),
-        );
+        out.push(home.join("Documents").join("Curse").join("Minecraft").join("Instances"));
     }
     if let Some(docs) = dirs::document_dir() {
         out.push(docs.join("Curse").join("Minecraft").join("Instances"));
@@ -33,8 +31,5 @@ pub fn curseforge_instance_dir_candidates() -> Vec<PathBuf> {
 }
 
 pub fn find_curseforge_instance_dirs() -> Vec<PathBuf> {
-    curseforge_instance_dir_candidates()
-        .into_iter()
-        .filter(|p| p.is_dir())
-        .collect()
+    curseforge_instance_dir_candidates().into_iter().filter(|p| p.is_dir()).collect()
 }

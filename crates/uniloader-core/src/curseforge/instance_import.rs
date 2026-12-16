@@ -68,11 +68,8 @@ pub fn scan_instances_root(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(root) else {
         return Vec::new();
     };
-    let mut out: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && is_curseforge_instance(p))
-        .collect();
+    let mut out: Vec<PathBuf> =
+        rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir() && is_curseforge_instance(p)).collect();
     out.sort();
     out
 }
@@ -89,10 +86,7 @@ pub fn adopt(dir: &Path) -> Result<Instance> {
         return Ok(inst);
     }
     let meta = read_meta(dir)?;
-    let mut inst = Instance {
-        dir: dir.to_path_buf(),
-        meta,
-    };
+    let mut inst = Instance { dir: dir.to_path_buf(), meta };
     inst.sync_mods_folder()?;
     inst.save()?;
     Ok(inst)
@@ -111,17 +105,12 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
     let minecraft_version = cf
         .game_version
         .clone()
-        .or_else(|| {
-            cf.base_mod_loader
-                .as_ref()
-                .and_then(|l| l.minecraft_version.clone())
-        })
+        .or_else(|| cf.base_mod_loader.as_ref().and_then(|l| l.minecraft_version.clone()))
         .ok_or_else(|| Error::Other(format!("{}: no Minecraft version found", dir.display())))?;
-    let name = cf.name.clone().unwrap_or_else(|| {
-        dir.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    });
+    let name = cf
+        .name
+        .clone()
+        .unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
 
     let mods_dir = dir.join("mods");
     let mut mods = Vec::new();
@@ -129,36 +118,22 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
         let Some(file) = &a.installed_file else {
             continue;
         };
-        let disk_name = a
-            .file_name_on_disk
-            .clone()
-            .or_else(|| file.file_name_on_disk.clone())
-            .or_else(|| file.file_name.clone());
+        let disk_name =
+            a.file_name_on_disk.clone().or_else(|| file.file_name_on_disk.clone()).or_else(|| file.file_name.clone());
         let Some(disk_name) = disk_name else { continue };
         // installedAddons also covers resource packs and shaders; only
         // track what lives in mods/.
-        let base = disk_name
-            .strip_suffix(".disabled")
-            .unwrap_or(&disk_name)
-            .to_string();
+        let base = disk_name.strip_suffix(".disabled").unwrap_or(&disk_name).to_string();
         let enabled = mods_dir.join(&base).is_file();
         let disabled = mods_dir.join(format!("{base}.disabled")).is_file();
         if !enabled && !disabled {
             continue;
         }
         let source = match (a.addon_id, file.id) {
-            (Some(p), Some(f)) => ModSource::CurseForge {
-                project_id: p,
-                file_id: f,
-            },
+            (Some(p), Some(f)) => ModSource::CurseForge { project_id: p, file_id: f },
             _ => ModSource::Local,
         };
-        mods.push(ModEntry {
-            file_name: base,
-            display_name: a.name.clone(),
-            source,
-            enabled,
-        });
+        mods.push(ModEntry { file_name: base, display_name: a.name.clone(), source, enabled });
     }
 
     let origin = if cf.project_id.is_some() || cf.manifest.is_some() {
@@ -168,9 +143,7 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
             version: cf.manifest.and_then(|m| m.version),
         }
     } else {
-        Origin::CurseForgeInstance {
-            original_path: dir.to_path_buf(),
-        }
+        Origin::CurseForgeInstance { original_path: dir.to_path_buf() }
     };
 
     Ok(InstanceMeta {
@@ -224,32 +197,11 @@ mod tests {
         assert_eq!(inst.meta.loader.kind, LoaderKind::Forge);
         assert_eq!(inst.meta.memory_mb, Some(6144));
         assert_eq!(inst.meta.mods.len(), 3);
-        let jei = inst
-            .meta
-            .mods
-            .iter()
-            .find(|m| m.file_name == "jei.jar")
-            .unwrap();
-        assert_eq!(
-            jei.source,
-            ModSource::CurseForge {
-                project_id: 238222,
-                file_id: 4712866
-            }
-        );
-        let sodium = inst
-            .meta
-            .mods
-            .iter()
-            .find(|m| m.file_name == "sodium.jar")
-            .unwrap();
+        let jei = inst.meta.mods.iter().find(|m| m.file_name == "jei.jar").unwrap();
+        assert_eq!(jei.source, ModSource::CurseForge { project_id: 238222, file_id: 4712866 });
+        let sodium = inst.meta.mods.iter().find(|m| m.file_name == "sodium.jar").unwrap();
         assert!(!sodium.enabled);
-        let hand = inst
-            .meta
-            .mods
-            .iter()
-            .find(|m| m.file_name == "handmade.jar")
-            .unwrap();
+        let hand = inst.meta.mods.iter().find(|m| m.file_name == "handmade.jar").unwrap();
         assert_eq!(hand.source, ModSource::Local);
         // Original files untouched, uniloader.json added.
         assert!(dir.join(CF_INSTANCE_FILE).is_file());

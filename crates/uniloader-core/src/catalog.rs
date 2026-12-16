@@ -101,10 +101,7 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
             })),
             _ => None,
         };
-        (
-            mr_job.map(|j| j.join().expect("search thread")),
-            cf_job.map(|j| j.join().expect("search thread")),
-        )
+        (mr_job.map(|j| j.join().expect("search thread")), cf_job.map(|j| j.join().expect("search thread")))
     });
     if q.curseforge && cf_key.is_none() {
         errors.push("CurseForge: add your API key in Settings to search CurseForge.".into());
@@ -145,11 +142,7 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
                     slug: m.slug.clone(),
                     title: m.name.clone(),
                     summary: m.summary.clone(),
-                    author: m
-                        .authors
-                        .first()
-                        .map(|a| a.name.clone())
-                        .unwrap_or_default(),
+                    author: m.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
                     downloads: m.download_count as u64,
                     icon_url: m.logo.as_ref().and_then(|l| l.thumbnail_url.clone()),
                 })
@@ -173,18 +166,11 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
             }
         }
     }
-    SearchResult {
-        hits,
-        total,
-        errors,
-    }
+    SearchResult { hits, total, errors }
 }
 
 fn normalize(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// What happened when installing something.
@@ -203,17 +189,8 @@ pub fn install_mod(inst: &mut Instance, hit: &Hit, cf_key: Option<&str>) -> Resu
         Source::Modrinth => install_modrinth(inst, &hit.id, &mut HashSet::new(), &mut report)?,
         Source::CurseForge => {
             let key = cf_key.ok_or_else(|| Error::Other("CurseForge API key not set".into()))?;
-            let id: u64 = hit
-                .id
-                .parse()
-                .map_err(|_| Error::Other("bad CurseForge id".into()))?;
-            install_curseforge(
-                inst,
-                &CurseForge::new(key),
-                id,
-                &mut HashSet::new(),
-                &mut report,
-            )?;
+            let id: u64 = hit.id.parse().map_err(|_| Error::Other("bad CurseForge id".into()))?;
+            install_curseforge(inst, &CurseForge::new(key), id, &mut HashSet::new(), &mut report)?;
         }
     }
     inst.sync_mods_folder()?;
@@ -223,13 +200,8 @@ pub fn install_mod(inst: &mut Instance, hit: &Hit, cf_key: Option<&str>) -> Resu
 
 fn already_has(inst: &Instance, src: &ModSource) -> bool {
     inst.meta.mods.iter().any(|m| match (&m.source, src) {
-        (
-            ModSource::CurseForge { project_id: a, .. },
-            ModSource::CurseForge { project_id: b, .. },
-        ) => a == b,
-        (ModSource::Modrinth { project_id: a, .. }, ModSource::Modrinth { project_id: b, .. }) => {
-            a == b
-        }
+        (ModSource::CurseForge { project_id: a, .. }, ModSource::CurseForge { project_id: b, .. }) => a == b,
+        (ModSource::Modrinth { project_id: a, .. }, ModSource::Modrinth { project_id: b, .. }) => a == b,
         _ => false,
     })
 }
@@ -243,24 +215,14 @@ fn install_modrinth(
     if !seen.insert(project.to_string()) {
         return Ok(());
     }
-    let versions = Modrinth::project_versions(
-        project,
-        Some(&inst.meta.minecraft_version),
-        Some(inst.meta.loader.kind),
-    )?;
-    let v = versions.first().ok_or_else(|| {
-        Error::Other(format!(
-            "no version of {project} for this instance's Minecraft/loader"
-        ))
-    })?;
-    let src = ModSource::Modrinth {
-        project_id: v.project_id.clone(),
-        version_id: v.id.clone(),
-    };
+    let versions =
+        Modrinth::project_versions(project, Some(&inst.meta.minecraft_version), Some(inst.meta.loader.kind))?;
+    let v = versions
+        .first()
+        .ok_or_else(|| Error::Other(format!("no version of {project} for this instance's Minecraft/loader")))?;
+    let src = ModSource::Modrinth { project_id: v.project_id.clone(), version_id: v.id.clone() };
     if !already_has(inst, &src) {
-        let file = v
-            .primary_file()
-            .ok_or_else(|| Error::Other("version has no files".into()))?;
+        let file = v.primary_file().ok_or_else(|| Error::Other("version has no files".into()))?;
         crate::http::download(
             &file.url,
             &inst.mods_dir().join(&file.filename),
@@ -269,11 +231,7 @@ fn install_modrinth(
         inst.meta.mods.retain(|m| m.file_name != file.filename);
         inst.meta.mods.push(ModEntry {
             file_name: file.filename.clone(),
-            display_name: Some(if v.name.is_empty() {
-                file.filename.clone()
-            } else {
-                v.name.clone()
-            }),
+            display_name: Some(if v.name.is_empty() { file.filename.clone() } else { v.name.clone() }),
             source: src,
             enabled: true,
         });
@@ -301,20 +259,12 @@ fn install_curseforge(
     if !seen.insert(mod_id) {
         return Ok(());
     }
-    let src_probe = ModSource::CurseForge {
-        project_id: mod_id,
-        file_id: 0,
-    };
-    let files = api.mod_files(
-        mod_id,
-        Some(&inst.meta.minecraft_version),
-        Some(inst.meta.loader.kind),
-    )?;
-    let f = files.into_iter().next().ok_or_else(|| {
-        Error::Other(format!(
-            "no file of CurseForge project {mod_id} for this instance"
-        ))
-    })?;
+    let src_probe = ModSource::CurseForge { project_id: mod_id, file_id: 0 };
+    let files = api.mod_files(mod_id, Some(&inst.meta.minecraft_version), Some(inst.meta.loader.kind))?;
+    let f = files
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::Other(format!("no file of CurseForge project {mod_id} for this instance")))?;
     if !already_has(inst, &src_probe) {
         match &f.download_url {
             Some(url) => {
@@ -323,20 +273,14 @@ fn install_curseforge(
                 inst.meta.mods.push(ModEntry {
                     file_name: f.file_name.clone(),
                     display_name: Some(f.display_name.clone()),
-                    source: ModSource::CurseForge {
-                        project_id: mod_id,
-                        file_id: f.id,
-                    },
+                    source: ModSource::CurseForge { project_id: mod_id, file_id: f.id },
                     enabled: true,
                 });
                 report.installed.push(f.file_name.clone());
             }
             None => {
                 let m = api.get_mod(mod_id)?;
-                report.manual.push((
-                    m.name.clone(),
-                    format!("{}/files/{}", cf::project_page(&m), f.id),
-                ));
+                report.manual.push((m.name.clone(), format!("{}/files/{}", cf::project_page(&m), f.id)));
             }
         }
     }
@@ -358,18 +302,8 @@ pub struct Update {
 
 #[derive(Debug, Clone)]
 enum UpdateTarget {
-    Modrinth {
-        project_id: String,
-        version_id: String,
-        url: String,
-        sha1: Option<String>,
-    },
-    CurseForge {
-        project_id: u64,
-        file_id: u64,
-        url: Option<String>,
-        sha1: Option<String>,
-    },
+    Modrinth { project_id: String, version_id: String, url: String, sha1: Option<String> },
+    CurseForge { project_id: u64, file_id: u64, url: Option<String>, sha1: Option<String> },
 }
 
 /// Look for newer compatible versions of every tracked mod.
@@ -382,11 +316,8 @@ pub fn check_updates(inst: &Instance, cf_key: Option<&str>) -> Result<Vec<Update
     let mut by_hash = Vec::new();
     for m in &inst.meta.mods {
         if let ModSource::Modrinth { .. } = m.source {
-            let path = inst.mods_dir().join(if m.enabled {
-                m.file_name.clone()
-            } else {
-                format!("{}.disabled", m.file_name)
-            });
+            let path =
+                inst.mods_dir().join(if m.enabled { m.file_name.clone() } else { format!("{}.disabled", m.file_name) });
             if let Ok(h) = crate::http::sha1_file(&path) {
                 by_hash.push((h, m));
             }
@@ -421,11 +352,7 @@ pub fn check_updates(inst: &Instance, cf_key: Option<&str>) -> Result<Vec<Update
     if let Some(key) = cf_key {
         let api = CurseForge::new(key);
         for m in &inst.meta.mods {
-            let ModSource::CurseForge {
-                project_id,
-                file_id,
-            } = m.source
-            else {
+            let ModSource::CurseForge { project_id, file_id } = m.source else {
                 continue;
             };
             let files = api.mod_files(project_id, Some(mc), Some(loader))?;
@@ -456,69 +383,30 @@ pub fn check_updates(inst: &Instance, cf_key: Option<&str>) -> Result<Vec<Update
 /// Returns Err with the page URL in the message if the author blocks
 /// third-party downloads.
 pub fn apply_update(inst: &mut Instance, u: &Update) -> Result<()> {
-    let enabled = inst
-        .meta
-        .mods
-        .iter()
-        .find(|m| m.file_name == u.file_name)
-        .map(|m| m.enabled)
-        .unwrap_or(true);
+    let enabled = inst.meta.mods.iter().find(|m| m.file_name == u.file_name).map(|m| m.enabled).unwrap_or(true);
     let (url, sha1, source) = match &u.target {
-        UpdateTarget::Modrinth {
-            project_id,
-            version_id,
-            url,
-            sha1,
-        } => (
+        UpdateTarget::Modrinth { project_id, version_id, url, sha1 } => (
             url.clone(),
             sha1.clone(),
-            ModSource::Modrinth {
-                project_id: project_id.clone(),
-                version_id: version_id.clone(),
-            },
+            ModSource::Modrinth { project_id: project_id.clone(), version_id: version_id.clone() },
         ),
-        UpdateTarget::CurseForge {
-            project_id,
-            file_id,
-            url,
-            sha1,
-        } => {
+        UpdateTarget::CurseForge { project_id, file_id, url, sha1 } => {
             let url = url.clone().ok_or_else(|| {
                 Error::Other(format!(
                     "{} can only be downloaded from its CurseForge page: https://www.curseforge.com/projects/{project_id}",
                     u.title
                 ))
             })?;
-            (
-                url,
-                sha1.clone(),
-                ModSource::CurseForge {
-                    project_id: *project_id,
-                    file_id: *file_id,
-                },
-            )
+            (url, sha1.clone(), ModSource::CurseForge { project_id: *project_id, file_id: *file_id })
         }
     };
-    let dest_name = if enabled {
-        u.new_file_name.clone()
-    } else {
-        format!("{}.disabled", u.new_file_name)
-    };
+    let dest_name = if enabled { u.new_file_name.clone() } else { format!("{}.disabled", u.new_file_name) };
     crate::http::download(&url, &inst.mods_dir().join(&dest_name), sha1.as_deref())?;
     if u.new_file_name != u.file_name {
-        let old = inst.mods_dir().join(if enabled {
-            u.file_name.clone()
-        } else {
-            format!("{}.disabled", u.file_name)
-        });
+        let old = inst.mods_dir().join(if enabled { u.file_name.clone() } else { format!("{}.disabled", u.file_name) });
         let _ = std::fs::remove_file(old);
     }
-    if let Some(m) = inst
-        .meta
-        .mods
-        .iter_mut()
-        .find(|m| m.file_name == u.file_name)
-    {
+    if let Some(m) = inst.meta.mods.iter_mut().find(|m| m.file_name == u.file_name) {
         m.file_name = u.new_file_name.clone();
         m.source = source;
     }
@@ -536,14 +424,7 @@ pub fn identify_local_mods(inst: &mut Instance, cf_key: Option<&str>) -> Result<
         .enumerate()
         .filter(|(_, m)| m.source == ModSource::Local)
         .map(|(i, m)| {
-            (
-                i,
-                inst.mods_dir().join(if m.enabled {
-                    m.file_name.clone()
-                } else {
-                    format!("{}.disabled", m.file_name)
-                }),
-            )
+            (i, inst.mods_dir().join(if m.enabled { m.file_name.clone() } else { format!("{}.disabled", m.file_name) }))
         })
         .collect();
     if locals.is_empty() {
@@ -556,14 +437,11 @@ pub fn identify_local_mods(inst: &mut Instance, cf_key: Option<&str>) -> Result<
             hashes.push((*i, h));
         }
     }
-    let mr =
-        Modrinth::versions_by_sha1(&hashes.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>())?;
+    let mr = Modrinth::versions_by_sha1(&hashes.iter().map(|(_, h)| h.clone()).collect::<Vec<_>>())?;
     for (i, h) in &hashes {
         if let Some(v) = mr.get(h) {
-            inst.meta.mods[*i].source = ModSource::Modrinth {
-                project_id: v.project_id.clone(),
-                version_id: v.id.clone(),
-            };
+            inst.meta.mods[*i].source =
+                ModSource::Modrinth { project_id: v.project_id.clone(), version_id: v.id.clone() };
             if inst.meta.mods[*i].display_name.is_none() && !v.name.is_empty() {
                 inst.meta.mods[*i].display_name = Some(v.name.clone());
             }
@@ -581,17 +459,10 @@ pub fn identify_local_mods(inst: &mut Instance, cf_key: Option<&str>) -> Result<
                 fps.push((*i, crate::fingerprint::curseforge_fingerprint(&data)));
             }
         }
-        let matches = CurseForge::new(key)
-            .match_fingerprints(&fps.iter().map(|(_, f)| *f).collect::<Vec<_>>())?;
+        let matches = CurseForge::new(key).match_fingerprints(&fps.iter().map(|(_, f)| *f).collect::<Vec<_>>())?;
         for (i, fp) in fps {
-            if let Some(m) = matches
-                .iter()
-                .find(|m| m.file.file_fingerprint == fp as u64)
-            {
-                inst.meta.mods[i].source = ModSource::CurseForge {
-                    project_id: m.file.mod_id,
-                    file_id: m.file.id,
-                };
+            if let Some(m) = matches.iter().find(|m| m.file.file_fingerprint == fp as u64) {
+                inst.meta.mods[i].source = ModSource::CurseForge { project_id: m.file.mod_id, file_id: m.file.id };
                 if inst.meta.mods[i].display_name.is_none() {
                     inst.meta.mods[i].display_name = Some(m.file.display_name.clone());
                 }
@@ -618,9 +489,7 @@ pub fn fetch_curseforge_pack_files(
         return Ok(report);
     }
     let key = cf_key.ok_or_else(|| {
-        Error::Other(
-            "This pack needs CurseForge downloads; add your CurseForge API key in Settings.".into(),
-        )
+        Error::Other("This pack needs CurseForge downloads; add your CurseForge API key in Settings.".into())
     })?;
     let api = CurseForge::new(key);
     let ids: Vec<u64> = pending.iter().map(|p| p.file_id).collect();
@@ -628,11 +497,7 @@ pub fn fetch_curseforge_pack_files(
     for chunk in ids.chunks(200) {
         files.extend(api.files(chunk)?);
     }
-    let blocked: Vec<u64> = files
-        .iter()
-        .filter(|f| f.download_url.is_none())
-        .map(|f| f.mod_id)
-        .collect();
+    let blocked: Vec<u64> = files.iter().filter(|f| f.download_url.is_none()).map(|f| f.mod_id).collect();
     let blocked_mods = api.mods(&blocked).unwrap_or_default();
     let total = files.len();
     for (i, f) in files.iter().enumerate() {
@@ -647,10 +512,7 @@ pub fn fetch_curseforge_pack_files(
                 inst.meta.mods.push(ModEntry {
                     file_name: f.file_name.clone(),
                     display_name: Some(f.display_name.clone()),
-                    source: ModSource::CurseForge {
-                        project_id: f.mod_id,
-                        file_id: f.id,
-                    },
+                    source: ModSource::CurseForge { project_id: f.mod_id, file_id: f.id },
                     enabled: true,
                 });
                 report.installed.push(f.file_name.clone());
@@ -689,12 +551,8 @@ pub fn install_modpack(
         Source::Modrinth => {
             progress("Fetching pack info".into());
             let versions = Modrinth::project_versions(&hit.id, None, None)?;
-            let v = versions
-                .first()
-                .ok_or_else(|| Error::Other("pack has no versions".into()))?;
-            let f = v
-                .primary_file()
-                .ok_or_else(|| Error::Other("pack version has no file".into()))?;
+            let v = versions.first().ok_or_else(|| Error::Other("pack has no versions".into()))?;
+            let f = v.primary_file().ok_or_else(|| Error::Other("pack version has no file".into()))?;
             let pack = tmp_dir.join(&f.filename);
             progress("Downloading pack".into());
             crate::http::download(&f.url, &pack, f.hashes.get("sha1").map(String::as_str))?;
@@ -716,15 +574,10 @@ pub fn install_modpack(
         Source::CurseForge => {
             let key = cf_key.ok_or_else(|| Error::Other("CurseForge API key not set".into()))?;
             let api = CurseForge::new(key);
-            let id: u64 = hit
-                .id
-                .parse()
-                .map_err(|_| Error::Other("bad CurseForge id".into()))?;
+            let id: u64 = hit.id.parse().map_err(|_| Error::Other("bad CurseForge id".into()))?;
             progress("Fetching pack info".into());
             let files = api.mod_files(id, None, None)?;
-            let f = files
-                .first()
-                .ok_or_else(|| Error::Other("pack has no files".into()))?;
+            let f = files.first().ok_or_else(|| Error::Other("pack has no files".into()))?;
             let url = f.download_url.clone().ok_or_else(|| {
                 Error::Other(format!("The author of {} doesn't allow downloads from other apps. Download the zip from {} and use Import pack.", hit.title, hit.page_url))
             })?;
@@ -738,10 +591,9 @@ pub fn install_modpack(
                 file_id: Some(f.id),
                 version: Some(f.display_name.clone()),
             };
-            let report =
-                fetch_curseforge_pack_files(&mut inst, &imp.pending, Some(key), |i, n| {
-                    progress(format!("Downloading mods {i}/{n}"))
-                })?;
+            let report = fetch_curseforge_pack_files(&mut inst, &imp.pending, Some(key), |i, n| {
+                progress(format!("Downloading mods {i}/{n}"))
+            })?;
             let _ = std::fs::remove_file(&pack);
             Ok((inst, report))
         }
@@ -750,22 +602,18 @@ pub fn install_modpack(
 
 /// `root/name`, or `root/name (2)` etc. if taken. Strips characters Windows rejects.
 pub fn unique_dir(root: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
+    let clean: String =
+        name.chars()
+            .map(|c| {
+                if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
     let clean = clean.trim().trim_end_matches('.').to_string();
-    let clean = if clean.is_empty() {
-        "Instance".to_string()
-    } else {
-        clean
-    };
+    let clean = if clean.is_empty() { "Instance".to_string() } else { clean };
     let mut p = root.join(&clean);
     let mut n = 2;
     while p.exists() {
