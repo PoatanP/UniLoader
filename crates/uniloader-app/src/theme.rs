@@ -2,57 +2,266 @@
 //! slightly lighter content sheet, raised cards, pill navigation, Inter type
 //! and one green brand color. Plus the reusable widgets built on it.
 
+use uniloader_core::instance::Theme;
+
 use egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, RichText,
     Sense, Stroke, TextureHandle, Ui, Vec2,
 };
 
-// Surfaces (darkest to lightest).
-pub const CHROME: Color32 = Color32::from_rgb(0x16, 0x18, 0x1C); // nav + top bar
-pub const PAGE: Color32 = Color32::from_rgb(0x1D, 0x1F, 0x23); // content sheet
-pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x29, 0x2E); // cards
-pub const BUTTON: Color32 = Color32::from_rgb(0x34, 0x36, 0x3C);
-pub const BUTTON_HOVER: Color32 = Color32::from_rgb(0x42, 0x44, 0x4A);
-pub const DIVIDER: Color32 = Color32::from_rgb(0x34, 0x36, 0x3C);
+/// One color theme. Values follow the Modrinth app's dark, light and OLED themes.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub chrome: Color32,
+    pub page: Color32,
+    pub raised: Color32,
+    pub button: Color32,
+    pub button_hover: Color32,
+    pub divider: Color32,
+    pub heading: Color32,
+    pub text: Color32,
+    pub secondary: Color32,
+    pub faint: Color32,
+    pub brand: Color32,
+    pub brand_hover: Color32,
+    pub brand_bg: Color32,
+    pub on_brand: Color32,
+    pub orange: Color32,
+    pub orange_bg: Color32,
+    pub red: Color32,
+    pub red_bg: Color32,
+    pub cf_color: Color32,
+    pub cf_bg: Color32,
+}
 
-// Text.
-pub const HEADING: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const TEXT: Color32 = Color32::from_rgb(0xB0, 0xBA, 0xC5);
-pub const SECONDARY: Color32 = Color32::from_rgb(0x96, 0xA2, 0xB0);
-pub const FAINT: Color32 = Color32::from_rgb(0x77, 0x7B, 0x8B);
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
 
-// Brand and status colors.
-pub const BRAND: Color32 = Color32::from_rgb(0x1B, 0xD9, 0x6A);
-pub const BRAND_HOVER: Color32 = Color32::from_rgb(0x42, 0xE6, 0x86);
-pub const BRAND_BG: Color32 = Color32::from_rgb(0x1F, 0x4A, 0x34);
-pub const ON_BRAND: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
-pub const ORANGE: Color32 = Color32::from_rgb(0xFF, 0xA3, 0x47);
-pub const ORANGE_BG: Color32 = Color32::from_rgb(0x45, 0x34, 0x24);
-pub const RED: Color32 = Color32::from_rgb(0xFF, 0x49, 0x6E);
-pub const RED_BG: Color32 = Color32::from_rgb(0x45, 0x22, 0x2B);
-pub const CF_COLOR: Color32 = Color32::from_rgb(0xF1, 0x64, 0x36);
-pub const CF_BG: Color32 = Color32::from_rgb(0x45, 0x2A, 0x22);
+static PALETTES: [Palette; 3] = [
+    Palette {
+        chrome: rgb(0x16181C),
+        page: rgb(0x1D1F23),
+        raised: rgb(0x27292E),
+        button: rgb(0x34363C),
+        button_hover: rgb(0x42444A),
+        divider: rgb(0x34363C),
+        heading: rgb(0xFFFFFF),
+        text: rgb(0xB0BAC5),
+        secondary: rgb(0x96A2B0),
+        faint: rgb(0x777B8B),
+        brand: rgb(0x1BD96A),
+        brand_hover: rgb(0x42E686),
+        brand_bg: rgb(0x1F4A34),
+        on_brand: rgb(0x000000),
+        orange: rgb(0xFFA347),
+        orange_bg: rgb(0x453424),
+        red: rgb(0xFF496E),
+        red_bg: rgb(0x45222B),
+        cf_color: rgb(0xF16436),
+        cf_bg: rgb(0x452A22),
+    },
+    Palette {
+        chrome: rgb(0xEBEBEB),
+        page: rgb(0xF5F5F5),
+        raised: rgb(0xFFFFFF),
+        button: rgb(0xE6E7E9),
+        button_hover: rgb(0xDADBDE),
+        divider: rgb(0xDDDDDD),
+        heading: rgb(0x1A202C),
+        text: rgb(0x2C2E31),
+        secondary: rgb(0x484D54),
+        faint: rgb(0x6B7280),
+        brand: rgb(0x00AF5C),
+        brand_hover: rgb(0x04914F),
+        brand_bg: rgb(0xC6EEDB),
+        on_brand: rgb(0xFFFFFF),
+        orange: rgb(0xC25E07),
+        orange_bg: rgb(0xFFE9D4),
+        red: rgb(0xED1148),
+        red_bg: rgb(0xFDE0E6),
+        cf_color: rgb(0xD9541E),
+        cf_bg: rgb(0xFDE2D6),
+    },
+    Palette {
+        chrome: rgb(0x000000),
+        page: rgb(0x09090A),
+        raised: rgb(0x101013),
+        button: rgb(0x1B1B20),
+        button_hover: rgb(0x35363C),
+        divider: rgb(0x1B1B20),
+        heading: rgb(0xFFFFFF),
+        text: rgb(0xB0BAC5),
+        secondary: rgb(0x96A2B0),
+        faint: rgb(0x777B8B),
+        brand: rgb(0x1BD96A),
+        brand_hover: rgb(0x42E686),
+        brand_bg: rgb(0x12301F),
+        on_brand: rgb(0x000000),
+        orange: rgb(0xFFA347),
+        orange_bg: rgb(0x2E2214),
+        red: rgb(0xFF496E),
+        red_bg: rgb(0x2E141A),
+        cf_color: rgb(0xF16436),
+        cf_bg: rgb(0x2E1A14),
+    },
+];
+
+static CURRENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn palette() -> &'static Palette {
+    &PALETTES[CURRENT.load(std::sync::atomic::Ordering::Relaxed)]
+}
+
+/// The colors of a theme other than the current one (theme previews).
+pub fn palette_for(theme: Theme) -> &'static Palette {
+    &PALETTES[match theme {
+        Theme::Dark => 0,
+        Theme::Light => 1,
+        Theme::Oled => 2,
+    }]
+}
+
+pub fn is_light() -> bool {
+    CURRENT.load(std::sync::atomic::Ordering::Relaxed) == 1
+}
+
+/// Switch theme and restyle egui's own widgets to match.
+pub fn set_theme(ctx: &egui::Context, theme: Theme) {
+    let i = match theme {
+        Theme::Dark => 0,
+        Theme::Light => 1,
+        Theme::Oled => 2,
+    };
+    CURRENT.store(i, std::sync::atomic::Ordering::Relaxed);
+    apply_visuals(ctx);
+}
+
+#[allow(non_snake_case)]
+#[inline]
+pub fn CHROME() -> Color32 {
+    palette().chrome
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn PAGE() -> Color32 {
+    palette().page
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn RAISED() -> Color32 {
+    palette().raised
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn BUTTON() -> Color32 {
+    palette().button
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn BUTTON_HOVER() -> Color32 {
+    palette().button_hover
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn DIVIDER() -> Color32 {
+    palette().divider
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn HEADING() -> Color32 {
+    palette().heading
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn TEXT() -> Color32 {
+    palette().text
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn SECONDARY() -> Color32 {
+    palette().secondary
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn FAINT() -> Color32 {
+    palette().faint
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn BRAND() -> Color32 {
+    palette().brand
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn BRAND_HOVER() -> Color32 {
+    palette().brand_hover
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn BRAND_BG() -> Color32 {
+    palette().brand_bg
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn ON_BRAND() -> Color32 {
+    palette().on_brand
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn ORANGE() -> Color32 {
+    palette().orange
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn ORANGE_BG() -> Color32 {
+    palette().orange_bg
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn RED() -> Color32 {
+    palette().red
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn RED_BG() -> Color32 {
+    palette().red_bg
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn CF_COLOR() -> Color32 {
+    palette().cf_color
+}
+#[allow(non_snake_case)]
+#[inline]
+pub fn CF_BG() -> Color32 {
+    palette().cf_bg
+}
 
 const BOLD: &str = "bold";
 const HEAVY: &str = "heavy";
 
-pub fn apply(ctx: &egui::Context) {
+pub fn apply(ctx: &egui::Context, theme: Theme) {
     install_fonts(ctx);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = CHROME;
-    v.window_fill = RAISED;
-    v.extreme_bg_color = CHROME; // text inputs
-    v.faint_bg_color = RAISED;
-    v.window_stroke = Stroke::new(1.0, DIVIDER);
+    set_theme(ctx, theme);
+}
+
+fn apply_visuals(ctx: &egui::Context) {
+    let mut v = if is_light() { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = CHROME();
+    v.window_fill = RAISED();
+    v.extreme_bg_color = CHROME(); // text inputs
+    v.faint_bg_color = RAISED();
+    v.window_stroke = Stroke::new(1.0, DIVIDER());
     v.window_corner_radius = CornerRadius::same(16);
     v.window_shadow = egui::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(120) };
     v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(100) };
     v.menu_corner_radius = CornerRadius::same(12);
-    v.override_text_color = Some(TEXT);
-    v.hyperlink_color = BRAND;
-    v.selection.bg_fill = BRAND_BG;
-    v.selection.stroke = Stroke::new(1.0, BRAND);
-    v.text_cursor.stroke = Stroke::new(2.0, BRAND);
+    v.override_text_color = Some(TEXT());
+    v.hyperlink_color = BRAND();
+    v.selection.bg_fill = BRAND_BG();
+    v.selection.stroke = Stroke::new(1.0, BRAND());
+    v.text_cursor.stroke = Stroke::new(2.0, BRAND());
     let r = CornerRadius::same(12);
     for w in [
         &mut v.widgets.noninteractive,
@@ -64,23 +273,23 @@ pub fn apply(ctx: &egui::Context) {
         w.corner_radius = r;
         w.expansion = 0.0;
     }
-    v.widgets.noninteractive.bg_fill = RAISED;
-    v.widgets.noninteractive.weak_bg_fill = RAISED;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, DIVIDER);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.inactive.bg_fill = BUTTON;
-    v.widgets.inactive.weak_bg_fill = BUTTON;
+    v.widgets.noninteractive.bg_fill = RAISED();
+    v.widgets.noninteractive.weak_bg_fill = RAISED();
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, DIVIDER());
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT());
+    v.widgets.inactive.bg_fill = BUTTON();
+    v.widgets.inactive.weak_bg_fill = BUTTON();
     v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.hovered.bg_fill = BUTTON_HOVER;
-    v.widgets.hovered.weak_bg_fill = BUTTON_HOVER;
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT());
+    v.widgets.hovered.bg_fill = BUTTON_HOVER();
+    v.widgets.hovered.weak_bg_fill = BUTTON_HOVER();
     v.widgets.hovered.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, HEADING);
-    v.widgets.active.bg_fill = BUTTON_HOVER;
-    v.widgets.active.weak_bg_fill = BUTTON_HOVER;
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, HEADING());
+    v.widgets.active.bg_fill = BUTTON_HOVER();
+    v.widgets.active.weak_bg_fill = BUTTON_HOVER();
     v.widgets.active.bg_stroke = Stroke::NONE;
-    v.widgets.active.fg_stroke = Stroke::new(1.0, HEADING);
-    v.widgets.open.weak_bg_fill = BUTTON_HOVER;
+    v.widgets.active.fg_stroke = Stroke::new(1.0, HEADING());
+    v.widgets.open.weak_bg_fill = BUTTON_HOVER();
     v.slider_trailing_fill = true;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
@@ -120,12 +329,12 @@ fn install_fonts(ctx: &egui::Context) {
 
 /// Bold white text (titles, names).
 pub fn bold(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).family(FontFamily::Name(BOLD.into())).size(size).color(HEADING)
+    RichText::new(text).family(FontFamily::Name(BOLD.into())).size(size).color(HEADING())
 }
 
 /// Extra-bold page heading.
 pub fn heading(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).family(FontFamily::Name(HEAVY.into())).size(size).color(HEADING)
+    RichText::new(text).family(FontFamily::Name(HEAVY.into())).size(size).color(HEADING())
 }
 
 pub fn bold_font(size: f32) -> FontId {
@@ -134,12 +343,12 @@ pub fn bold_font(size: f32) -> FontId {
 
 /// Green call-to-action button.
 pub fn primary(ui: &mut Ui, text: &str, height: f32, enabled: bool) -> Response {
-    let b = egui::Button::new(RichText::new(text).color(ON_BRAND).font(bold_font(if height >= 44.0 {
+    let b = egui::Button::new(RichText::new(text).color(ON_BRAND()).font(bold_font(if height >= 44.0 {
         16.0
     } else {
         14.0
     })))
-    .fill(if enabled { BRAND } else { BRAND_BG })
+    .fill(if enabled { BRAND() } else { BRAND_BG() })
     .stroke(Stroke::NONE)
     .corner_radius(CornerRadius::same(12))
     .min_size(Vec2::new(0.0, height));
@@ -155,8 +364,8 @@ pub fn primary(ui: &mut Ui, text: &str, height: f32, enabled: bool) -> Response 
 pub fn secondary(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     let r = ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).color(HEADING).font(bold_font(14.0)))
-            .fill(BUTTON)
+        egui::Button::new(RichText::new(text).color(HEADING()).font(bold_font(14.0)))
+            .fill(BUTTON())
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(12))
             .min_size(Vec2::new(0.0, 36.0)),
@@ -193,12 +402,12 @@ pub fn badge(ui: &mut Ui, text: impl Into<String>, fg: Color32, bg: Color32) {
 
 /// Neutral tag (loader, version, category).
 pub fn chip(ui: &mut Ui, text: impl Into<String>) {
-    badge(ui, text, SECONDARY, BUTTON);
+    badge(ui, text, SECONDARY(), BUTTON());
 }
 
 /// Raised card.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-    card_with(ui, RAISED, add)
+    card_with(ui, RAISED(), add)
 }
 
 pub fn card_with<R>(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
@@ -224,13 +433,13 @@ pub fn paint_tile(ui: &Ui, rect: Rect, name: &str, icon: Option<&TextureHandle>)
     let radius = CornerRadius::same((size * 0.22).clamp(6.0, 24.0) as u8);
     match icon {
         Some(tex) => {
-            ui.painter().rect_filled(rect, radius, BUTTON);
+            ui.painter().rect_filled(rect, radius, BUTTON());
             egui::Image::new(tex).corner_radius(radius).paint_at(ui, rect);
         }
         None => {
-            ui.painter().rect_filled(rect, radius, BUTTON);
+            ui.painter().rect_filled(rect, radius, BUTTON());
             let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase()).unwrap_or('?');
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, bold_font(size * 0.42), SECONDARY);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, bold_font(size * 0.42), SECONDARY());
         }
     }
 }
@@ -245,10 +454,10 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     }
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-        let bg = lerp(BUTTON_HOVER, BRAND, t);
+        let bg = lerp(BUTTON_HOVER(), BRAND(), t);
         ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
         let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
-        let knob = lerp(TEXT, Color32::BLACK, t);
+        let knob = lerp(TEXT(), ON_BRAND(), t);
         ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8.0, knob);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if *on { "Enabled" } else { "Disabled" })
@@ -263,16 +472,16 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 /// Returns true if the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
-    egui::Frame::new().fill(RAISED).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::same(4)).show(
+    egui::Frame::new().fill(RAISED()).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::same(4)).show(
         ui,
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.horizontal(|ui| {
                 for (v, label) in options {
                     let sel = *value == *v;
-                    let text = RichText::new(*label).font(bold_font(14.0)).color(if sel { BRAND } else { TEXT });
+                    let text = RichText::new(*label).font(bold_font(14.0)).color(if sel { BRAND() } else { TEXT() });
                     let b = egui::Button::new(text)
-                        .fill(if sel { BRAND_BG } else { Color32::TRANSPARENT })
+                        .fill(if sel { BRAND_BG() } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(255))
                         .min_size(Vec2::new(0.0, 32.0));
@@ -296,9 +505,9 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, Stri
 
 /// Small filter pill; returns true when clicked.
 pub fn pill(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let text = RichText::new(label).font(bold_font(13.0)).color(if selected { BRAND } else { TEXT });
+    let text = RichText::new(label).font(bold_font(13.0)).color(if selected { BRAND() } else { TEXT() });
     let b = egui::Button::new(text)
-        .fill(if selected { BRAND_BG } else { BUTTON })
+        .fill(if selected { BRAND_BG() } else { BUTTON() })
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(255))
         .min_size(Vec2::new(0.0, 30.0));
@@ -320,6 +529,23 @@ pub enum Glyph {
     Download,
     Update,
     User,
+    Heart,
+    Clock,
+    External,
+    Check,
+    Close,
+    ChevronDown,
+    ChevronUp,
+    ChevronLeft,
+    ChevronRight,
+    Shield,
+    Cup,
+    Sliders,
+    Gauge,
+    Key,
+    Brush,
+    Gamepad,
+    Box,
 }
 
 pub fn glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
@@ -390,6 +616,114 @@ pub fn glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
             p.line_segment([pt(12.0, 20.0), pt(12.0, 5.0)], s);
             p.add(line(&[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]));
         }
+        Glyph::Heart => {
+            let pts: Vec<(f32, f32)> = (0..=40)
+                .map(|i| {
+                    let t = i as f32 / 40.0 * std::f32::consts::TAU;
+                    let x = 16.0 * t.sin().powi(3);
+                    let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                    (12.0 + x * 0.58, 12.5 - y * 0.58)
+                })
+                .collect();
+            p.add(line(&pts));
+        }
+        Glyph::Clock => {
+            p.circle_stroke(c, 9.0 * u, s);
+            p.add(line(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)]));
+        }
+        Glyph::External => {
+            p.add(line(&[(18.0, 13.0), (18.0, 20.0), (4.0, 20.0), (4.0, 6.0), (11.0, 6.0)]));
+            p.add(line(&[(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)]));
+            p.line_segment([pt(10.0, 14.0), pt(21.0, 3.0)], s);
+        }
+        Glyph::Check => {
+            p.add(line(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]));
+        }
+        Glyph::Close => {
+            p.line_segment([pt(6.0, 6.0), pt(18.0, 18.0)], s);
+            p.line_segment([pt(18.0, 6.0), pt(6.0, 18.0)], s);
+        }
+        Glyph::ChevronDown => {
+            p.add(line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]));
+        }
+        Glyph::ChevronUp => {
+            p.add(line(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]));
+        }
+        Glyph::ChevronLeft => {
+            p.add(line(&[(15.0, 6.0), (9.0, 12.0), (15.0, 18.0)]));
+        }
+        Glyph::ChevronRight => {
+            p.add(line(&[(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)]));
+        }
+        Glyph::Shield => {
+            p.add(line(&[
+                (12.0, 2.5),
+                (20.0, 5.5),
+                (20.0, 11.5),
+                (18.0, 16.5),
+                (12.0, 21.5),
+                (6.0, 16.5),
+                (4.0, 11.5),
+                (4.0, 5.5),
+                (12.0, 2.5),
+            ]));
+        }
+        Glyph::Cup => {
+            p.add(line(&[(4.0, 9.0), (17.0, 9.0), (17.0, 17.0), (15.0, 20.0), (6.0, 20.0), (4.0, 17.0), (4.0, 9.0)]));
+            p.add(line(&[(17.0, 11.0), (20.0, 11.0), (20.0, 15.0), (17.0, 15.0)]));
+            p.line_segment([pt(8.0, 3.0), pt(8.0, 6.0)], s);
+            p.line_segment([pt(12.0, 3.0), pt(12.0, 6.0)], s);
+        }
+        Glyph::Sliders => {
+            for (y, x) in [(6.0, 15.0), (12.0, 8.0), (18.0, 13.0)] {
+                p.line_segment([pt(3.0, y), pt(21.0, y)], s);
+                p.circle_filled(pt(x, y), 2.4 * u, color);
+            }
+        }
+        Glyph::Gauge => {
+            let pts: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (0.8 + 1.4 * i as f32 / 24.0);
+                    (12.0 + 9.0 * a.cos(), 14.0 + 9.0 * a.sin())
+                })
+                .collect();
+            p.add(line(&pts));
+            p.line_segment([pt(12.0, 14.0), pt(16.5, 9.0)], s);
+        }
+        Glyph::Key => {
+            p.circle_stroke(pt(8.0, 15.0), 4.5 * u, s);
+            p.add(line(&[(11.2, 11.8), (20.0, 3.0)]));
+            p.add(line(&[(16.0, 7.0), (19.0, 10.0)]));
+        }
+        Glyph::Brush => {
+            p.add(line(&[(20.0, 3.0), (10.0, 13.0)]));
+            p.add(line(&[
+                (10.0, 13.0),
+                (7.0, 13.5),
+                (5.0, 16.0),
+                (4.0, 21.0),
+                (9.0, 20.0),
+                (11.0, 17.5),
+                (11.0, 14.0),
+            ]));
+        }
+        Glyph::Gamepad => {
+            p.rect_stroke(
+                Rect::from_min_max(pt(2.5, 7.0), pt(21.5, 18.0)),
+                CornerRadius::same((5.0 * u) as u8),
+                s,
+                egui::StrokeKind::Middle,
+            );
+            p.line_segment([pt(7.0, 10.5), pt(7.0, 14.5)], s);
+            p.line_segment([pt(5.0, 12.5), pt(9.0, 12.5)], s);
+            p.circle_filled(pt(15.5, 11.5), 1.2 * u, color);
+            p.circle_filled(pt(17.5, 13.8), 1.2 * u, color);
+        }
+        Glyph::Box => {
+            p.add(line(&[(12.0, 3.0), (20.5, 7.5), (20.5, 16.5), (12.0, 21.0), (3.5, 16.5), (3.5, 7.5), (12.0, 3.0)]));
+            p.add(line(&[(3.5, 7.5), (12.0, 12.0), (20.5, 7.5)]));
+            p.line_segment([pt(12.0, 12.0), pt(12.0, 21.0)], s);
+        }
         Glyph::User => {
             p.circle_stroke(pt(12.0, 8.0), 4.0 * u, s);
             p.add(line(&[(4.0, 21.0), (5.0, 17.0), (8.0, 14.5), (16.0, 14.5), (19.0, 17.0), (20.0, 21.0)]));
@@ -402,19 +736,19 @@ pub fn nav_button(ui: &mut Ui, g: Glyph, selected: bool, tooltip: &str) -> Respo
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
     let resp = resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let bg = if selected {
-        BUTTON
+        BUTTON()
     } else if resp.hovered() {
-        RAISED
+        RAISED()
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
     let color = if selected {
-        BRAND
+        BRAND()
     } else if resp.hovered() {
-        HEADING
+        HEADING()
     } else {
-        TEXT
+        TEXT()
     };
     glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), g, color);
     resp
@@ -424,25 +758,25 @@ pub fn nav_button(ui: &mut Ui, g: Glyph, selected: bool, tooltip: &str) -> Respo
 pub fn icon_button(ui: &mut Ui, g: Glyph, size: f32, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let resp = resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect_filled(rect, CornerRadius::same(12), if resp.hovered() { BUTTON_HOVER } else { BUTTON });
-    glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.45)), g, HEADING);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), if resp.hovered() { BUTTON_HOVER() } else { BUTTON() });
+    glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.45)), g, HEADING());
     resp
 }
 
 /// Green Play button with a triangle.
 pub fn play_button(ui: &mut Ui, height: f32, label: &str, enabled: bool) -> Response {
     let font = bold_font(if height >= 44.0 { 16.0 } else { 14.0 });
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, ON_BRAND);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, ON_BRAND());
     let icon = height * 0.38;
     let w = galley.size().x + icon + height * 0.8 + 6.0;
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(w, height), if enabled { Sense::click() } else { Sense::hover() });
     let fill = if !enabled {
-        BRAND_BG
+        BRAND_BG()
     } else if resp.hovered() {
-        BRAND_HOVER
+        BRAND_HOVER()
     } else {
-        BRAND
+        BRAND()
     };
     ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
     let start = rect.center().x - (icon + 6.0 + galley.size().x) / 2.0;
@@ -450,9 +784,9 @@ pub fn play_button(ui: &mut Ui, height: f32, label: &str, enabled: bool) -> Resp
         ui,
         Rect::from_min_size(egui::pos2(start, rect.center().y - icon / 2.0), Vec2::splat(icon)),
         Glyph::Play,
-        ON_BRAND,
+        ON_BRAND(),
     );
-    ui.painter().galley(egui::pos2(start + icon + 6.0, rect.center().y - galley.size().y / 2.0), galley, ON_BRAND);
+    ui.painter().galley(egui::pos2(start + icon + 6.0, rect.center().y - galley.size().y / 2.0), galley, ON_BRAND());
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -462,22 +796,22 @@ pub fn play_button(ui: &mut Ui, height: f32, label: &str, enabled: bool) -> Resp
 
 /// Round green play button drawn over an icon (library cards on hover).
 pub fn play_overlay(ui: &Ui, center: egui::Pos2, radius: f32, hovered: bool) {
-    ui.painter().circle_filled(center, radius, if hovered { BRAND_HOVER } else { BRAND });
+    ui.painter().circle_filled(center, radius, if hovered { BRAND_HOVER() } else { BRAND() });
     let r = radius * 0.9;
-    glyph(ui, Rect::from_center_size(center + Vec2::new(r * 0.08, 0.0), Vec2::splat(r)), Glyph::Play, ON_BRAND);
+    glyph(ui, Rect::from_center_size(center + Vec2::new(r * 0.08, 0.0), Vec2::splat(r)), Glyph::Play, ON_BRAND());
 }
 
 /// Text input with a search glyph inside it.
 pub fn search_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let r = ui.add(
         egui::TextEdit::singleline(text)
-            .hint_text(RichText::new(hint).color(FAINT))
+            .hint_text(RichText::new(hint).color(FAINT()))
             .desired_width(width)
             .margin(egui::Margin { left: 38, right: 12, top: 10, bottom: 10 })
-            .background_color(RAISED),
+            .background_color(RAISED()),
     );
     let g = Rect::from_min_size(egui::pos2(r.rect.left() + 13.0, r.rect.center().y - 8.0), Vec2::splat(16.0));
-    glyph(ui, g, Glyph::Search, SECONDARY);
+    glyph(ui, g, Glyph::Search, SECONDARY());
     r
 }
 
@@ -487,4 +821,85 @@ pub fn human(n: u64) -> String {
         1_000..=999_999 => format!("{:.1}K", n as f64 / 1e3),
         _ => format!("{:.1}M", n as f64 / 1e6),
     }
+}
+
+/// A glyph sized to sit inline with text.
+pub fn inline_glyph(ui: &mut Ui, g: Glyph, size: f32, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    glyph(ui, r, g, color);
+}
+
+/// Button with a leading glyph, in the gray style or as a green outline.
+pub fn glyph_button(ui: &mut Ui, g: Glyph, text: &str, outline: bool, enabled: bool) -> Response {
+    let font = bold_font(14.0);
+    let fg = if !enabled {
+        FAINT()
+    } else if outline {
+        BRAND()
+    } else {
+        HEADING()
+    };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let h = 36.0;
+    let w = galley.size().x + 16.0 + 8.0 + 28.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = resp.hovered() && enabled;
+    if outline {
+        let fill = if hovered { BRAND_BG() } else { Color32::TRANSPARENT };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(12),
+            fill,
+            Stroke::new(1.5, if enabled { BRAND() } else { DIVIDER() }),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        ui.painter().rect_filled(rect, CornerRadius::same(12), if hovered { BUTTON_HOVER() } else { BUTTON() });
+    }
+    glyph(ui, Rect::from_min_size(egui::pos2(rect.left() + 14.0, rect.center().y - 8.0), Vec2::splat(16.0)), g, fg);
+    ui.painter().galley(egui::pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// "Label: value" dropdown button in Modrinth's style; returns the response to attach a menu to.
+pub fn dropdown(ui: &mut Ui, label: &str, value: &str, width: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), if resp.hovered() { BUTTON() } else { RAISED() });
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &format!("{label}: "),
+        0.0,
+        egui::TextFormat { font_id: bold_font(14.0), color: HEADING(), ..Default::default() },
+    );
+    job.append(value, 0.0, egui::TextFormat { font_id: bold_font(14.0), color: SECONDARY(), ..Default::default() });
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, HEADING());
+    glyph(
+        ui,
+        Rect::from_min_size(egui::pos2(rect.right() - 30.0, rect.center().y - 8.0), Vec2::splat(16.0)),
+        Glyph::ChevronDown,
+        SECONDARY(),
+    );
+    resp
+}
+
+/// Settings row: title and description on the left, a control on the right.
+pub fn setting_row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let w = ui.available_width();
+        ui.allocate_ui_with_layout(Vec2::new(w - 220.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(bold(title, 16.0));
+            if !desc.is_empty() {
+                ui.label(RichText::new(desc).color(SECONDARY()));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+    ui.add_space(14.0);
 }

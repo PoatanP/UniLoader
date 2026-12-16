@@ -28,7 +28,18 @@ fn main() {
     std::env::set_var("HOME", &tmp);
     seed(&tmp);
 
-    for view in ["home", "library", "instance", "browse", "settings"] {
+    for view in [
+        "home",
+        "library",
+        "instance",
+        "browse",
+        "settings",
+        "settings-java",
+        "settings-resources",
+        "library@light",
+        "browse@light",
+        "home@oled",
+    ] {
         let ctx = egui::Context::default();
         let mut app = uniloader_ui::app::App::new(&ctx);
         app.demo(view, sample_hits());
@@ -45,7 +56,6 @@ fn main() {
             let mut output = ctx.run_ui(input, |ui| app.draw(ui));
             for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
                 for d in deltas {
-                    let id = id;
                     let ImageData::Color(img) = &d.image;
                     match d.pos {
                         None => {
@@ -65,14 +75,15 @@ fn main() {
             prims = ctx.tessellate(output.shapes, output.pixels_per_point);
         }
         let img = raster(&prims, &textures);
-        let path = out.join(format!("{view}.png"));
+        let path = out.join(format!("{}.png", view.replace('@', "-")));
         image::save_buffer(&path, &img, W as u32, H as u32, image::ExtendedColorType::Rgba8).unwrap();
         println!("wrote {}", path.display());
     }
 }
 
 fn raster(prims: &[ClippedPrimitive], textures: &HashMap<TextureId, Tex>) -> Vec<u8> {
-    let mut fb = vec![[0x16u8, 0x18, 0x1C, 255]; W * H];
+    let bg = uniloader_ui::theme::CHROME();
+    let mut fb = vec![[bg.r(), bg.g(), bg.b(), 255]; W * H];
     for p in prims {
         let Primitive::Mesh(mesh) = &p.primitive else { continue };
         let Some(tex) = textures.get(&mesh.texture_id) else { continue };
@@ -201,7 +212,7 @@ fn seed(tmp: &std::path::Path) {
                 display_name: display,
                 source: src,
                 enabled: on,
-                icon_url: (src_is_known(&title)).then(|| make_icon(title)),
+                icon_url: src_is_known(title).then(|| make_icon(title)),
             });
         }
         let inst = Instance {
@@ -217,6 +228,7 @@ fn seed(tmp: &std::path::Path) {
                 java_path: None,
                 icon_url: (n % 3 != 2).then(|| make_icon(name)),
                 last_played: Some(now - [7200, 90_000, 260_000, 700_000, 1_400_000, 3_000_000][n]),
+                play_time_secs: [52_000, 9_000, 130_000, 400, 7_200, 0][n],
             },
         };
         inst.save().unwrap();
@@ -236,6 +248,12 @@ fn sample_hits() -> Vec<Hit> {
         downloads,
         icon_url: Some(make_icon(title)),
         page_url: String::new(),
+        categories: ["storage", "utility", "decoration", "technology"][..2 + downloads as usize % 3]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        follows: downloads / 900,
+        updated: format!("2026-12-{:02}T10:00:00Z", 1 + downloads % 15),
     };
     vec![
         h(

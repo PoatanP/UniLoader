@@ -31,3 +31,16 @@ pub fn save_zip(_name: &str) -> Option<PathBuf> {
 pub fn pick_folder(_title: &str) -> Option<PathBuf> {
     None
 }
+
+#[cfg(feature = "native")]
+pub fn pick_java() -> Option<PathBuf> {
+    let f = rfd::FileDialog::new().set_title("Select a Java executable");
+    #[cfg(windows)]
+    let f = f.add_filter("Java", &["exe"]);
+    f.pick_file()
+}
+
+#[cfg(not(feature = "native"))]
+pub fn pick_java() -> Option<PathBuf> {
+    None
+}

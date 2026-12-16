@@ -17,6 +17,7 @@ pub struct Icons {
     slots: HashMap<String, Slot>,
     queue: Sender<String>,
     done: Receiver<(String, Option<ColorImage>)>,
+    ctx: egui::Context,
 }
 
 const SIZE: u32 = 96;
@@ -39,7 +40,7 @@ impl Icons {
                 ctx.request_repaint();
             });
         }
-        Self { slots: HashMap::new(), queue: qtx, done: drx }
+        Self { slots: HashMap::new(), queue: qtx, done: drx, ctx: ctx.clone() }
     }
 
     /// The icon for `url` if it's ready; starts loading it otherwise.
@@ -54,6 +55,23 @@ impl Icons {
                 None
             }
         }
+    }
+
+    /// A small monochrome texture rendered from an SVG (category icons).
+    /// It is drawn white so the caller can tint it.
+    pub fn svg(&mut self, key: &str, svg: &str) -> Option<TextureHandle> {
+        if let Some(slot) = self.slots.get(key) {
+            return match slot {
+                Slot::Ready(t) => Some(t.clone()),
+                _ => None,
+            };
+        }
+        let slot = match render_svg(svg, 32) {
+            Some(img) => Slot::Ready(self.ctx.load_texture(key, img, TextureOptions::LINEAR)),
+            None => Slot::Failed,
+        };
+        self.slots.insert(key.to_string(), slot);
+        self.svg(key, svg)
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -98,4 +116,15 @@ fn load(url: &str) -> Option<ColorImage> {
     let img = image::load_from_memory(&bytes).ok()?.thumbnail(SIZE, SIZE).to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+}
+
+fn render_svg(svg: &str, size: u32) -> Option<ColorImage> {
+    use resvg::{tiny_skia, usvg};
+    let svg = svg.replace("currentColor", "#ffffff");
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
+    let s = tree.size();
+    let scale = size as f32 / s.width().max(s.height());
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    Some(ColorImage::from_rgba_premultiplied([size as usize, size as usize], pixmap.data()))
 }

@@ -24,10 +24,111 @@ impl Source {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Mod,
     Modpack,
+    ResourcePack,
+    DataPack,
+    Shader,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::Modpack, Kind::Mod, Kind::ResourcePack, Kind::DataPack, Kind::Shader];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Mod => "Mods",
+            Kind::Modpack => "Modpacks",
+            Kind::ResourcePack => "Resource Packs",
+            Kind::DataPack => "Data Packs",
+            Kind::Shader => "Shaders",
+        }
+    }
+
+    /// Modrinth's project type name (also used for category tags).
+    pub fn modrinth_type(self) -> &'static str {
+        self.mr().facet()
+    }
+
+    fn mr(self) -> mr::ProjectType {
+        match self {
+            Kind::Mod => mr::ProjectType::Mod,
+            Kind::Modpack => mr::ProjectType::Modpack,
+            Kind::ResourcePack => mr::ProjectType::ResourcePack,
+            Kind::DataPack => mr::ProjectType::DataPack,
+            Kind::Shader => mr::ProjectType::Shader,
+        }
+    }
+
+    fn cf_class(self) -> u32 {
+        match self {
+            Kind::Mod => cf::CLASS_MODS,
+            Kind::Modpack => cf::CLASS_MODPACKS,
+            Kind::ResourcePack => cf::CLASS_RESOURCE_PACKS,
+            Kind::DataPack => cf::CLASS_DATAPACKS,
+            Kind::Shader => cf::CLASS_SHADERS,
+        }
+    }
+
+    /// Instance sub-folder that holds this kind of file (mods use `mods`).
+    pub fn folder(self) -> &'static str {
+        match self {
+            Kind::Mod | Kind::Modpack => "mods",
+            Kind::ResourcePack => "resourcepacks",
+            Kind::DataPack => "datapacks",
+            Kind::Shader => "shaderpacks",
+        }
+    }
+
+    /// Mods and modpacks are tied to a mod loader; packs and shaders aren't.
+    pub fn uses_loader(self) -> bool {
+        matches!(self, Kind::Mod | Kind::Modpack)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Relevance,
+    Downloads,
+    Follows,
+    Newest,
+    Updated,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 5] = [Sort::Relevance, Sort::Downloads, Sort::Follows, Sort::Newest, Sort::Updated];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::Relevance => "Relevance",
+            Sort::Downloads => "Downloads",
+            Sort::Follows => "Followers",
+            Sort::Newest => "Date published",
+            Sort::Updated => "Date updated",
+        }
+    }
+
+    fn modrinth_index(self) -> &'static str {
+        match self {
+            Sort::Relevance => "relevance",
+            Sort::Downloads => "downloads",
+            Sort::Follows => "follows",
+            Sort::Newest => "newest",
+            Sort::Updated => "updated",
+        }
+    }
+
+    fn curseforge_field(self) -> u32 {
+        match self {
+            Sort::Relevance => 1,
+            Sort::Downloads => 6,
+            Sort::Follows => 2,
+            Sort::Newest => 11,
+            Sort::Updated => 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -42,68 +143,99 @@ pub struct Hit {
     pub downloads: u64,
     pub icon_url: Option<String>,
     pub page_url: String,
+    /// Category names, e.g. "optimization".
+    pub categories: Vec<String>,
+    /// Modrinth followers or CurseForge thumbs-up.
+    pub follows: u64,
+    /// RFC 3339 time of the last update.
+    pub updated: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Query {
     pub text: String,
-    pub kind: Kind,
+    pub kind: Option<Kind>,
     pub game_version: Option<String>,
     pub loader: Option<LoaderKind>,
     pub page: u32,
     pub page_size: u32,
     pub curseforge: bool,
     pub modrinth: bool,
+    pub sort: Sort,
+    /// Modrinth category names; every one must match.
+    pub categories: Vec<String>,
+    pub client_side: bool,
+    pub server_side: bool,
+    pub open_source: bool,
+}
+
+impl Query {
+    /// Category, environment and license filters only exist on Modrinth, so
+    /// CurseForge is left out when any of them is set.
+    pub fn modrinth_only(&self) -> bool {
+        !self.categories.is_empty() || self.client_side || self.server_side || self.open_source
+    }
 }
 
 pub struct SearchResult {
     pub hits: Vec<Hit>,
+    /// Matches across both sources.
     pub total: u64,
+    /// The larger source's match count; sets how many pages there are.
+    pub page_total: u64,
     /// Per-source errors; a failure on one side doesn't hide the other.
     pub errors: Vec<String>,
 }
 
 /// Search both catalogues and interleave the results so neither source is
-/// buried. The same mod often exists on both; duplicates by slug are merged,
-/// preferring Modrinth (no API key needed, always downloadable).
+/// buried. The same project often exists on both; duplicates by title are
+/// merged, preferring Modrinth (no API key needed, always downloadable).
 pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
+    let kind = q.kind.unwrap_or(Kind::Mod);
     let mut errors = Vec::new();
     let mut total = 0;
+    let mut page_total = 0;
+    let use_cf = q.curseforge && !q.modrinth_only();
+    let loader = q.loader.filter(|_| kind.uses_loader());
     let (mr_hits, cf_hits) = std::thread::scope(|s| {
         let mr_job = q.modrinth.then(|| {
             s.spawn(|| {
                 Modrinth::search(&mr::SearchQuery {
                     text: q.text.clone(),
-                    project_type: Some(match q.kind {
-                        Kind::Mod => mr::ProjectType::Mod,
-                        Kind::Modpack => mr::ProjectType::Modpack,
-                    }),
+                    project_type: Some(kind.mr()),
                     game_version: q.game_version.clone(),
-                    loader: q.loader,
+                    loader,
                     offset: q.page * q.page_size,
                     limit: q.page_size,
+                    index: if q.sort == Sort::Relevance && q.text.is_empty() { "" } else { q.sort.modrinth_index() },
+                    categories: q.categories.clone(),
+                    client_side: q.client_side,
+                    server_side: q.server_side,
+                    open_source: q.open_source,
                 })
             })
         });
-        let cf_job = match (q.curseforge, cf_key) {
+        let cf_job = match (use_cf, cf_key) {
             (true, Some(key)) => Some(s.spawn(move || {
                 CurseForge::new(key).search(&cf::SearchQuery {
                     text: q.text.clone(),
-                    class_id: match q.kind {
-                        Kind::Mod => cf::CLASS_MODS,
-                        Kind::Modpack => cf::CLASS_MODPACKS,
-                    },
+                    class_id: kind.cf_class(),
                     game_version: q.game_version.clone(),
-                    loader: q.loader,
+                    loader,
                     offset: q.page * q.page_size,
                     limit: q.page_size,
+                    sort_field: if q.sort == Sort::Relevance && q.text.is_empty() {
+                        2
+                    } else {
+                        q.sort.curseforge_field()
+                    },
                 })
             })),
             _ => None,
         };
         (mr_job.map(|j| j.join().expect("search thread")), cf_job.map(|j| j.join().expect("search thread")))
     });
-    if q.curseforge && cf_key.is_none() {
+    if use_cf && cf_key.is_none() {
         errors.push("CurseForge: add your API key in Settings to search CurseForge.".into());
     }
 
@@ -111,6 +243,7 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
     match mr_hits {
         Some(Ok((hits, t))) => {
             total += t;
+            page_total = page_total.max(t);
             mr_list = hits
                 .into_iter()
                 .map(|h| Hit {
@@ -123,6 +256,13 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
                     author: h.author,
                     downloads: h.downloads,
                     icon_url: h.icon_url,
+                    categories: h
+                        .display_categories
+                        .into_iter()
+                        .filter(|c| !LOADER_TAGS.contains(&c.as_str()))
+                        .collect(),
+                    follows: h.follows,
+                    updated: h.date_modified,
                 })
                 .collect();
         }
@@ -132,7 +272,10 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
     let mut cf_list = Vec::new();
     match cf_hits {
         Some(Ok((mods, t))) => {
+            // CurseForge only pages through its first 10,000 results.
+            let t = t.min(10_000);
             total += t;
+            page_total = page_total.max(t);
             cf_list = mods
                 .into_iter()
                 .map(|m| Hit {
@@ -145,6 +288,9 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
                     author: m.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
                     downloads: m.download_count as u64,
                     icon_url: m.logo.as_ref().and_then(|l| l.thumbnail_url.clone()),
+                    categories: m.categories.iter().map(|c| c.name.to_lowercase().replace(' ', "-")).collect(),
+                    follows: m.thumbs_up_count as u64,
+                    updated: m.date_modified.clone(),
                 })
                 .collect();
         }
@@ -166,8 +312,41 @@ pub fn search(q: &Query, cf_key: Option<&str>) -> SearchResult {
             }
         }
     }
-    SearchResult { hits, total, errors }
+    SearchResult { hits, total, page_total, errors }
 }
+
+/// Modrinth lists loaders among a project's categories; these aren't shown as tags.
+const LOADER_TAGS: &[&str] = &[
+    "fabric",
+    "forge",
+    "neoforge",
+    "quilt",
+    "iris",
+    "optifine",
+    "canvas",
+    "vanilla",
+    "minecraft",
+    "datapack",
+    "liteloader",
+    "modloader",
+    "rift",
+    "babric",
+    "bta-babric",
+    "legacy-fabric",
+    "ornithe",
+    "nilloader",
+    "java-agent",
+    "bukkit",
+    "paper",
+    "spigot",
+    "purpur",
+    "folia",
+    "sponge",
+    "velocity",
+    "bungeecord",
+    "waterfall",
+    "geyser",
+];
 
 fn normalize(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
@@ -207,6 +386,49 @@ pub fn install_mod(inst: &mut Instance, hit: &Hit, cf_key: Option<&str>) -> Resu
     inst.sync_mods_folder()?;
     inst.save()?;
     fetch_metadata(inst, cf_key);
+    Ok(report)
+}
+
+/// Install a resource pack, data pack or shader into the instance's
+/// `resourcepacks`, `datapacks` or `shaderpacks` folder. Returns the file name.
+pub fn install_content(inst: &Instance, hit: &Hit, kind: Kind, cf_key: Option<&str>) -> Result<InstallReport> {
+    let dir = inst.dir.join(kind.folder());
+    let mc = inst.meta.minecraft_version.as_str();
+    let mut report = InstallReport::default();
+    match hit.source {
+        Source::Modrinth => {
+            let mut versions = Modrinth::project_versions(&hit.id, Some(mc), None)?;
+            if versions.is_empty() {
+                // Many packs aren't tagged for every version; fall back to the newest.
+                versions = Modrinth::project_versions(&hit.id, None, None)?;
+            }
+            // Data packs are often published next to a mod build of the same project.
+            if kind == Kind::DataPack {
+                versions.sort_by_key(|v| !v.loaders.iter().any(|l| l == "datapack"));
+            }
+            let v = versions.first().ok_or_else(|| Error::Other(format!("{} has no files to download", hit.title)))?;
+            let file = v.primary_file().ok_or_else(|| Error::Other("version has no files".into()))?;
+            crate::http::download(&file.url, &dir.join(&file.filename), file.hashes.get("sha1").map(String::as_str))?;
+            report.installed.push(file.filename.clone());
+        }
+        Source::CurseForge => {
+            let key = cf_key.ok_or_else(|| Error::Other("CurseForge API key not set".into()))?;
+            let id: u64 = hit.id.parse().map_err(|_| Error::Other("bad CurseForge id".into()))?;
+            let api = CurseForge::new(key);
+            let mut files = api.mod_files(id, Some(mc), None)?;
+            if files.is_empty() {
+                files = api.mod_files(id, None, None)?;
+            }
+            let f = files.into_iter().next().ok_or_else(|| Error::Other(format!("{} has no files", hit.title)))?;
+            match &f.download_url {
+                Some(url) => {
+                    crate::http::download(url, &dir.join(&f.file_name), f.sha1())?;
+                    report.installed.push(f.file_name.clone());
+                }
+                None => report.manual.push((hit.title.clone(), format!("{}/files/{}", hit.page_url, f.id))),
+            }
+        }
+    }
     Ok(report)
 }
 

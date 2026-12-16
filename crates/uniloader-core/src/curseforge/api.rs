@@ -15,6 +15,7 @@ pub const CLASS_MODS: u32 = 6;
 pub const CLASS_MODPACKS: u32 = 4471;
 pub const CLASS_RESOURCE_PACKS: u32 = 12;
 pub const CLASS_SHADERS: u32 = 6552;
+pub const CLASS_DATAPACKS: u32 = 6945;
 
 #[derive(Debug, Deserialize)]
 struct Envelope<T> {
@@ -53,6 +54,18 @@ pub struct CfMod {
     pub class_id: Option<u32>,
     #[serde(default)]
     pub allow_mod_distribution: Option<bool>,
+    #[serde(default)]
+    pub thumbs_up_count: f64,
+    #[serde(default)]
+    pub date_modified: String,
+    #[serde(default)]
+    pub categories: Vec<CfCategory>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CfCategory {
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -128,6 +141,8 @@ pub struct SearchQuery {
     pub loader: Option<LoaderKind>,
     pub offset: u32,
     pub limit: u32,
+    /// CurseForge sortField: 2 popularity, 3 last updated, 6 downloads, 11 released.
+    pub sort_field: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,8 +182,7 @@ impl CurseForge {
             ("gameId", MINECRAFT_GAME_ID.to_string()),
             ("classId", q.class_id.to_string()),
             ("searchFilter", q.text.clone()),
-            // 2 = popularity
-            ("sortField", "2".to_string()),
+            ("sortField", if q.sort_field == 0 { 2 } else { q.sort_field }.to_string()),
             ("sortOrder", "desc".to_string()),
             ("index", q.offset.to_string()),
             ("pageSize", q.limit.clamp(1, 50).to_string()),

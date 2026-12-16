@@ -157,6 +157,7 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
         java_path: None,
         icon_url: None,
         last_played: None,
+        play_time_secs: 0,
     })
 }
 

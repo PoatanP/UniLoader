@@ -41,12 +41,29 @@ pub enum Outcome {
     SignedIn(Account),
     Launched {
         name: String,
+        dir: PathBuf,
     },
     GameExited {
         name: String,
+        dir: PathBuf,
         code: Option<i32>,
         log: PathBuf,
     },
+    /// Modrinth category tags (with SVG icons).
+    Categories(Vec<uniloader_core::modrinth::api::CategoryTag>),
+    /// Java installs found on this PC; `for_major` is the row that asked.
+    JavaFound {
+        found: Vec<uniloader_core::launch::java::JavaInstall>,
+        for_major: Option<u32>,
+    },
+    JavaInstalled {
+        major: u32,
+        path: PathBuf,
+    },
+    /// Instances found in the Modrinth App.
+    ModrinthProfiles(Vec<uniloader_core::modrinth::app_import::AppProfile>),
+    /// Disk use: (icon cache, game files) in bytes.
+    Sizes(u64, u64),
     Info(String),
     Error(String),
 }

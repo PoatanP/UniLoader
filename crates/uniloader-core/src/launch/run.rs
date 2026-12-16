@@ -19,6 +19,12 @@ pub struct LaunchOptions {
     pub root: GameRoot,
     pub account: Account,
     pub default_memory_mb: u32,
+    /// Java the user picked per major version; used instead of Mojang's runtime.
+    pub java_overrides: std::collections::BTreeMap<u32, PathBuf>,
+    /// JVM arguments for instances that don't set their own.
+    pub default_java_args: String,
+    pub window: Option<(u32, u32)>,
+    pub fullscreen: bool,
 }
 
 #[derive(Deserialize)]
@@ -193,8 +199,18 @@ pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) 
     let mc = &inst.meta.minecraft_version;
     let vanilla = ensure_vanilla_client(root, mc, progress)?;
     let component = java_component(&vanilla);
-    java::ensure_runtime(root, &component, progress)?;
-    let java_console = java::java_exe(root, &component, true);
+    let major = vanilla.java_version.as_ref().map(|j| j.major_version).unwrap_or(8);
+    let picked = opts.java_overrides.get(&major).filter(|p| p.is_file()).cloned();
+    let (java_console, java_game) = match picked {
+        Some(p) => {
+            let console = if cfg!(windows) { p.with_file_name("java.exe") } else { p.clone() };
+            (if console.is_file() { console } else { p.clone() }, p)
+        }
+        None => {
+            java::ensure_runtime(root, &component, progress)?;
+            (java::java_exe(root, &component, true), java::java_exe(root, &component, false))
+        }
+    };
 
     let id = loaders::ensure_loader(root, mc, &inst.meta.loader, &java_console, progress)?;
     let v = root.resolve(&id)?;
@@ -239,9 +255,8 @@ pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) 
 
     let memory = inst.meta.memory_mb.unwrap_or(opts.default_memory_mb).max(512);
     let mut args: Vec<String> = vec![format!("-Xmx{memory}M"), "-Xms512M".into()];
-    if let Some(extra) = &inst.meta.java_args {
-        args.extend(extra.split_whitespace().filter(|a| !a.starts_with("-Xmx")).map(String::from));
-    }
+    let extra = inst.meta.java_args.as_deref().unwrap_or(&opts.default_java_args);
+    args.extend(extra.split_whitespace().filter(|a| !a.starts_with("-Xmx")).map(String::from));
     match &v.arguments {
         Some(a) if !a.jvm.is_empty() => args.extend(expand(&a.jvm, &vars)),
         _ => {
@@ -256,8 +271,13 @@ pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) 
         (_, Some(legacy)) => args.extend(legacy.split_whitespace().map(|s| substitute(s, &vars))),
         _ => {}
     }
+    if opts.fullscreen {
+        args.push("--fullscreen".into());
+    } else if let Some((w, h)) = opts.window {
+        args.extend(["--width".into(), w.to_string(), "--height".into(), h.to_string()]);
+    }
 
-    let java_bin = inst.meta.java_path.clone().unwrap_or_else(|| java::java_exe(root, &component, false));
+    let java_bin = inst.meta.java_path.clone().unwrap_or(java_game);
     let log_path = game_dir.join("logs").join("uniloader-launch.log");
     std::fs::create_dir_all(log_path.parent().unwrap()).at(&log_path)?;
     let log = File::create(&log_path).at(&log_path)?;

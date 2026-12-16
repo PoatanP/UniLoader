@@ -6,13 +6,14 @@ fn main() {
     let r = search(
         &Query {
             text,
-            kind: Kind::Mod,
+            kind: Some(Kind::Mod),
             game_version: Some("1.20.1".into()),
             loader: None,
             page: 0,
             page_size: 5,
             curseforge: true,
             modrinth: true,
+            ..Default::default()
         },
         key.as_deref(),
     );

@@ -147,6 +147,7 @@ pub fn import_pack(zip_path: &Path, target_dir: &Path) -> Result<PackImport> {
         java_path: None,
         icon_url: None,
         last_played: None,
+        play_time_secs: 0,
     };
     let mut instance = Instance { dir: target_dir.to_path_buf(), meta };
     instance.sync_mods_folder()?;
@@ -299,6 +300,7 @@ mod tests {
                 java_path: None,
                 icon_url: None,
                 last_played: None,
+                play_time_secs: 0,
             },
         };
         let zip_path = tmp.path().join("pack.zip");

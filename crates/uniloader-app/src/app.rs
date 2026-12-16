@@ -1,13 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
-use uniloader_core::catalog::{self, Hit, Kind, Query, Source, Update};
+use uniloader_core::catalog::{self, Hit, Kind, Query, Sort, Source, Update};
 use uniloader_core::curseforge::{instance_import, manifest};
-use uniloader_core::instance::{Instance, Library, ModSource, Origin};
+use uniloader_core::instance::{Instance, Library, ModSource, Origin, Theme};
 use uniloader_core::launch::auth::{self, Accounts, DeviceCode};
+use uniloader_core::launch::java::{self, JavaInstall};
 use uniloader_core::launch::{self as launcher, version::GameRoot};
 use uniloader_core::loader::{Loader, LoaderKind};
+use uniloader_core::modrinth::api::CategoryTag;
+use uniloader_core::modrinth::app_import::{self, AppProfile};
 use uniloader_core::{modrinth, paths};
 
 use crate::icons::Icons;
@@ -20,7 +23,6 @@ enum View {
     Library,
     Instance,
     Browse,
-    Settings,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -37,11 +39,31 @@ enum LibTab {
 }
 
 #[derive(PartialEq, Clone, Copy)]
+enum LibSort {
+    Name,
+    LastPlayed,
+    PlayTime,
+    GameVersion,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum LibGroup {
+    None,
+    Loader,
+    GameVersion,
+    Source,
+}
+
+#[derive(PartialEq, Clone, Copy)]
 enum SettingsTab {
+    Appearance,
     Account,
     CurseForge,
+    Privacy,
+    Java,
     Defaults,
-    Storage,
+    Resources,
+    Import,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -60,10 +82,22 @@ struct Browse {
     match_instance: bool,
     hits: Vec<Hit>,
     total: u64,
+    page_total: u64,
     page: u32,
     searched: bool,
     /// Kind the current results were searched for.
     results_kind: Kind,
+    sort: Sort,
+    page_size: u32,
+    categories: BTreeSet<String>,
+    client_side: bool,
+    server_side: bool,
+    open_source: bool,
+    game_version: Option<String>,
+    loader: Option<LoaderKind>,
+    /// Sidebar sections the user collapsed.
+    collapsed: HashSet<&'static str>,
+    all_versions: bool,
 }
 
 /// A message shown at the top of the window until dismissed.
@@ -106,6 +140,7 @@ pub struct App {
     cf_import: Option<CfImport>,
     new_instance: Option<NewInstance>,
     mc_versions: Vec<String>,
+    versions_requested: bool,
     settings_key: String,
     settings_client_id: String,
     settings_memory: u32,
@@ -114,16 +149,29 @@ pub struct App {
     device_code: Option<DeviceCode>,
     running_games: usize,
     metadata_fetched: HashSet<PathBuf>,
+    ctx: egui::Context,
+    settings_open: bool,
+    lib_sort: LibSort,
+    lib_group: LibGroup,
+    /// Category tags from Modrinth: (project type, name, svg icon).
+    categories: Vec<CategoryTag>,
+    /// When each running game started, for play time.
+    running: HashMap<PathBuf, std::time::Instant>,
+    java_found: Vec<JavaInstall>,
+    java_busy: bool,
+    java_edit: BTreeMap<u32, String>,
+    mr_profiles: Option<Vec<(AppProfile, bool)>>,
+    sizes: Option<(u64, u64)>,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
-        t::apply(ctx);
         let mut notices = Vec::new();
         let library = Library::open_default().unwrap_or_else(|e| {
             notices.push(Notice { text: format!("Couldn't read the library file: {e}"), error: true, links: vec![] });
             Library::default()
         });
+        t::apply(ctx, library.prefs.theme);
         let settings_key = library.curseforge_api_key.clone().unwrap_or_default();
         let settings_client_id = library.msa_client_id.clone().unwrap_or_default();
         let settings_memory = library.default_memory_mb.unwrap_or(4096);
@@ -141,9 +189,20 @@ impl App {
                 match_instance: true,
                 hits: Vec::new(),
                 total: 0,
+                page_total: 0,
                 page: 0,
                 searched: false,
                 results_kind: Kind::Mod,
+                sort: Sort::Relevance,
+                page_size: 20,
+                categories: BTreeSet::new(),
+                client_side: false,
+                server_side: false,
+                open_source: false,
+                game_version: None,
+                loader: None,
+                collapsed: HashSet::from(["Environment", "License"]),
+                all_versions: false,
             },
             jobs: Jobs::new(),
             icons: Icons::new(ctx),
@@ -153,12 +212,13 @@ impl App {
             mod_view: ModFilter::All,
             lib_filter: String::new(),
             lib_tab: LibTab::All,
-            settings_tab: SettingsTab::Account,
+            settings_tab: SettingsTab::Appearance,
             home_packs: Vec::new(),
             home_requested: false,
             cf_import: None,
             new_instance: None,
             mc_versions: Vec::new(),
+            versions_requested: false,
             settings_key,
             settings_client_id,
             settings_memory,
@@ -167,7 +227,26 @@ impl App {
             device_code: None,
             running_games: 0,
             metadata_fetched: HashSet::new(),
+            ctx: ctx.clone(),
+            settings_open: false,
+            lib_sort: LibSort::LastPlayed,
+            lib_group: LibGroup::None,
+            categories: Vec::new(),
+            running: HashMap::new(),
+            java_found: Vec::new(),
+            java_busy: false,
+            java_edit: BTreeMap::new(),
+            mr_profiles: None,
+            sizes: None,
         };
+        if app.library.prefs.default_page == "library" {
+            app.view = View::Library;
+        }
+        app.apply_download_prefs();
+        app.jobs.spawn_quiet(ctx, |_| match uniloader_core::modrinth::api::Modrinth::categories() {
+            Ok(c) => Outcome::Categories(c),
+            Err(_) => Outcome::Categories(Vec::new()),
+        });
         app.reload();
         if app.instances.is_empty() && app.library.instance_dirs.is_empty() {
             app.open_cf_import(None);
@@ -283,9 +362,7 @@ impl App {
                 self.save_library();
                 self.reload();
                 self.view = View::Library;
-                self.info(format!(
-                    "Imported {added} CurseForge instance(s) ({n} found). Your files stayed where they were."
-                ));
+                self.info(format!("Imported {added} instance(s) ({n} found). Your files stayed where they were."));
                 for e in errors {
                     self.error(e);
                 }
@@ -297,7 +374,10 @@ impl App {
                 self.updates = Some((dir, updates));
             }
             Outcome::HomePacks(hits) => self.home_packs = hits,
-            Outcome::Versions(v) => self.mc_versions = v,
+            Outcome::Versions(v) => {
+                self.versions_requested = v.is_empty();
+                self.mc_versions = v;
+            }
             Outcome::DeviceCode(dc) => {
                 let _ = open::that(&dc.verification_uri);
                 self.device_code = Some(dc);
@@ -311,12 +391,22 @@ impl App {
                 }
                 self.info(format!("Signed in as {name}."));
             }
-            Outcome::Launched { name } => {
+            Outcome::Launched { name, dir } => {
                 self.running_games += 1;
+                self.running.insert(dir, std::time::Instant::now());
                 self.info(format!("{name} is starting."));
+                if self.library.prefs.minimize_on_launch {
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
             }
-            Outcome::GameExited { name, code, log } => {
+            Outcome::GameExited { name, dir, code, log } => {
                 self.running_games = self.running_games.saturating_sub(1);
+                if let Some(start) = self.running.remove(&dir) {
+                    if let Some(inst) = self.instances.iter_mut().find(|i| i.dir == dir) {
+                        inst.meta.play_time_secs += start.elapsed().as_secs();
+                        let _ = inst.save();
+                    }
+                }
                 if code.is_some_and(|c| c != 0) {
                     self.notices.push(Notice {
                         text: format!(
@@ -328,6 +418,42 @@ impl App {
                     });
                 }
             }
+            Outcome::Categories(c) => self.categories = c,
+            Outcome::JavaFound { found, for_major } => {
+                self.java_busy = false;
+                if let Some(m) = for_major {
+                    match found.iter().find(|j| j.major == m) {
+                        Some(j) => {
+                            self.library.prefs.java_paths.insert(m, j.path.clone());
+                            self.java_edit.insert(m, j.path.to_string_lossy().into_owned());
+                            self.save_library();
+                        }
+                        None => {
+                            self.error(format!("No Java {m} found on this PC. Use Install recommended to get one."))
+                        }
+                    }
+                }
+                self.java_found = found;
+            }
+            Outcome::JavaInstalled { major, path } => {
+                self.java_busy = false;
+                self.java_edit.insert(major, path.to_string_lossy().into_owned());
+                self.library.prefs.java_paths.insert(major, path);
+                self.save_library();
+                self.info(format!("Java {major} installed."));
+            }
+            Outcome::ModrinthProfiles(p) => {
+                let known: HashSet<PathBuf> = self.library.instance_dirs.iter().cloned().collect();
+                self.mr_profiles = Some(
+                    p.into_iter()
+                        .map(|p| {
+                            let new = !known.contains(&p.dir);
+                            (p, new)
+                        })
+                        .collect(),
+                );
+            }
+            Outcome::Sizes(a, b) => self.sizes = Some((a, b)),
             Outcome::Info(s) => self.info(s),
             Outcome::Error(s) => {
                 if self.device_code.is_some() && s.contains("sign") {
@@ -341,13 +467,13 @@ impl App {
     fn play(&mut self, ctx: &egui::Context, idx: usize) {
         let Some(client_id) = self.library.msa_client_id.clone().filter(|c| !c.trim().is_empty()) else {
             self.error("Set up Microsoft sign-in in Settings before playing.");
-            self.view = View::Settings;
+            self.settings_open = true;
             self.settings_tab = SettingsTab::Account;
             return;
         };
         let Some(acc) = self.accounts.active().cloned() else {
             self.error("Sign in with your Microsoft account in Settings before playing.");
-            self.view = View::Settings;
+            self.settings_open = true;
             self.settings_tab = SettingsTab::Account;
             return;
         };
@@ -356,6 +482,7 @@ impl App {
         let _ = self.instances[idx].save();
         let inst = self.instances[idx].clone();
         let memory = self.library.default_memory_mb.unwrap_or(4096);
+        let prefs = self.library.prefs.clone();
         self.jobs.spawn(ctx, &format!("Preparing {}…", inst.meta.name), move |r| {
             let acc = match auth::refresh_if_needed(&client_id, &acc) {
                 Ok(a) => a,
@@ -368,47 +495,70 @@ impl App {
                 root: GameRoot::new(paths::game_root_dir()),
                 account: acc,
                 default_memory_mb: memory,
+                java_overrides: prefs.java_paths.clone(),
+                default_java_args: prefs.default_java_args.clone(),
+                window: prefs.window_width.zip(prefs.window_height),
+                fullscreen: prefs.fullscreen,
             };
             let progress = |s: String| r.progress(s);
             match launcher::launch(&inst, &opts, &progress) {
                 Ok(mut child) => {
                     let later = r.later();
                     let name = inst.meta.name.clone();
+                    let dir = inst.dir.clone();
                     let log = inst.dir.join("logs").join("uniloader-launch.log");
                     std::thread::spawn(move || {
                         let code = child.wait().ok().and_then(|s| s.code());
-                        later.send(Outcome::GameExited { name, code, log });
+                        later.send(Outcome::GameExited { name, dir, code, log });
                     });
-                    Outcome::Launched { name: inst.meta.name.clone() }
+                    Outcome::Launched { name: inst.meta.name.clone(), dir: inst.dir.clone() }
                 }
                 Err(e) => Outcome::Error(format!("Couldn't start {}: {e}", inst.meta.name)),
             }
         });
     }
 
-    fn run_search(&mut self, ctx: &egui::Context, append: bool) {
-        if !append {
+    /// Game version and loader the search is filtered to: the target
+    /// instance's when "only compatible" is on, otherwise the sidebar's.
+    fn browse_filters(&self) -> (Option<String>, Option<LoaderKind>) {
+        let b = &self.browse;
+        let inst = self.selected_instance().filter(|_| b.match_instance && b.kind != Kind::Modpack);
+        match inst {
+            Some(i) => (
+                Some(i.meta.minecraft_version.clone()),
+                Some(i.meta.loader.kind).filter(|k| *k != LoaderKind::Vanilla && b.kind.uses_loader()),
+            ),
+            None => (b.game_version.clone(), b.loader.filter(|_| b.kind.uses_loader())),
+        }
+    }
+
+    fn run_search(&mut self, ctx: &egui::Context, keep_page: bool) {
+        if !keep_page {
             self.browse.page = 0;
         }
-        let inst = self.selected_instance().filter(|_| self.browse.match_instance);
+        let (game_version, loader) = self.browse_filters();
+        let b = &self.browse;
         let q = Query {
-            text: self.browse.text.trim().to_string(),
-            kind: self.browse.kind,
-            game_version: inst.map(|i| i.meta.minecraft_version.clone()).filter(|_| self.browse.kind == Kind::Mod),
-            loader: inst
-                .map(|i| i.meta.loader.kind)
-                .filter(|k| *k != LoaderKind::Vanilla && self.browse.kind == Kind::Mod),
-            page: self.browse.page,
-            page_size: 20,
-            curseforge: self.browse.curseforge,
-            modrinth: self.browse.modrinth,
+            text: b.text.trim().to_string(),
+            kind: Some(b.kind),
+            game_version,
+            loader,
+            page: b.page,
+            page_size: b.page_size,
+            curseforge: b.curseforge,
+            modrinth: b.modrinth,
+            sort: b.sort,
+            categories: b.categories.iter().cloned().collect(),
+            client_side: b.client_side,
+            server_side: b.server_side,
+            open_source: b.open_source,
         };
         self.browse.results_kind = self.browse.kind;
         self.browse.searched = true;
         let key = self.cf_key();
         self.jobs.spawn(ctx, "Searching…", move |_| Outcome::Search {
             result: catalog::search(&q, key.as_deref()),
-            append,
+            append: false,
         });
     }
 
@@ -428,9 +578,24 @@ impl App {
             return;
         }
         let Some(mut inst) = self.selected_instance().cloned() else {
-            self.error("Create or import an instance first, then install mods into it.");
+            self.error("Create or import an instance first, then install into it.");
             return;
         };
+        if kind != Kind::Mod {
+            self.jobs.spawn(ctx, &format!("Installing {}…", hit.title), move |_| {
+                match catalog::install_content(&inst, &hit, kind, key.as_deref()) {
+                    Ok(report) => Outcome::Instance {
+                        note: (!report.installed.is_empty()).then(|| {
+                            format!("Installed {} into {}'s {} folder.", hit.title, inst.meta.name, kind.folder())
+                        }),
+                        inst,
+                        report,
+                    },
+                    Err(e) => Outcome::Error(format!("Couldn't install {}: {e}", hit.title)),
+                }
+            });
+            return;
+        }
         self.jobs.spawn(ctx, &format!("Installing {}…", hit.title), move |_| {
             match catalog::install_mod(&mut inst, &hit, key.as_deref()) {
                 Ok(report) => Outcome::Instance {
@@ -446,6 +611,53 @@ impl App {
                 },
                 Err(e) => Outcome::Error(format!("Couldn't install {}: {e}", hit.title)),
             }
+        });
+    }
+
+    /// Download threads and reuse of other launchers' files, from Settings.
+    fn apply_download_prefs(&self) {
+        use uniloader_core::launch::download;
+        let p = &self.library.prefs;
+        download::set_concurrency(p.max_concurrent_downloads as usize);
+        let mut mirrors = Vec::new();
+        if p.reuse_other_launchers {
+            mirrors.extend(app_import::meta_dir());
+            if let Some(appdata) = dirs_appdata() {
+                mirrors.push(appdata.join(".minecraft"));
+            }
+        }
+        download::set_mirrors(paths::game_root_dir(), mirrors);
+    }
+
+    fn import_modrinth(&mut self, ctx: &egui::Context, profiles: Vec<AppProfile>) {
+        let key = self.cf_key();
+        self.jobs.spawn(ctx, "Importing Modrinth App instances…", move |r| {
+            let mut ok = Vec::new();
+            let mut errors = Vec::new();
+            for (i, p) in profiles.iter().enumerate() {
+                r.progress(format!("Importing {} ({}/{})", p.name, i + 1, profiles.len()));
+                match app_import::adopt(p) {
+                    Ok(mut inst) => {
+                        // Link the jars to Modrinth/CurseForge so they get names, icons and updates.
+                        let _ = catalog::identify_local_mods(&mut inst, key.as_deref());
+                        catalog::fetch_metadata(&mut inst, key.as_deref());
+                        ok.push(p.dir.clone());
+                    }
+                    Err(e) => errors.push(format!("Couldn't import {}: {e}", p.name)),
+                }
+            }
+            Outcome::Adopted { dirs: ok, errors }
+        });
+    }
+
+    fn scan_modrinth(&mut self, ctx: &egui::Context) {
+        self.mr_profiles = Some(Vec::new());
+        self.jobs.spawn_quiet(ctx, |_| match app_import::app_dir() {
+            Some(dir) => match app_import::list_profiles(&dir) {
+                Ok(p) => Outcome::ModrinthProfiles(p),
+                Err(e) => Outcome::Error(e.to_string()),
+            },
+            None => Outcome::ModrinthProfiles(Vec::new()),
         });
     }
 
@@ -545,8 +757,8 @@ impl App {
             ui.add_space(12.0);
             // Logo mark.
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(12), t::BRAND);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "U", t::bold_font(21.0), t::ON_BRAND);
+            ui.painter().rect_filled(rect, CornerRadius::same(12), t::BRAND());
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "U", t::bold_font(21.0), t::ON_BRAND());
             ui.add_space(10.0);
             if t::nav_button(ui, Glyph::Home, self.view == View::Home, "Home").clicked() {
                 self.view = View::Home;
@@ -565,7 +777,7 @@ impl App {
             if !recent.is_empty() {
                 ui.add_space(4.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(28.0, 1.0), egui::Sense::hover());
-                ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t::DIVIDER));
+                ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t::DIVIDER()));
                 ui.add_space(4.0);
                 for i in recent {
                     let inst = &self.instances[i];
@@ -583,8 +795,8 @@ impl App {
             if bottom > 0.0 {
                 ui.add_space(bottom);
             }
-            if t::nav_button(ui, Glyph::Gear, self.view == View::Settings, "Settings").clicked() {
-                self.view = View::Settings;
+            if t::nav_button(ui, Glyph::Gear, self.settings_open, "Settings").clicked() {
+                self.settings_open = true;
             }
             let who = self.accounts.active().map(|a| a.name.clone());
             let tip = who.as_ref().map(|n| format!("Signed in as {n}")).unwrap_or_else(|| "Sign in".into());
@@ -596,7 +808,7 @@ impl App {
                 None => t::nav_button(ui, Glyph::User, false, &tip),
             };
             if r.clicked() {
-                self.view = View::Settings;
+                self.settings_open = true;
                 self.settings_tab = SettingsTab::Account;
             }
         });
@@ -606,8 +818,11 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let crumb = |ui: &mut egui::Ui, text: &str, link: bool| {
-                let rt =
-                    RichText::new(text).font(t::bold_font(14.0)).color(if link { t::SECONDARY } else { t::HEADING });
+                let rt = RichText::new(text).font(t::bold_font(14.0)).color(if link {
+                    t::SECONDARY()
+                } else {
+                    t::HEADING()
+                });
                 ui.add(egui::Label::new(rt).sense(if link { egui::Sense::click() } else { egui::Sense::hover() }))
                     .on_hover_cursor(if link { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
                     .clicked()
@@ -623,15 +838,12 @@ impl App {
                     if crumb(ui, "Library", true) {
                         self.view = View::Library;
                     }
-                    ui.label(RichText::new("›").color(t::FAINT));
+                    ui.label(RichText::new("›").color(t::FAINT()));
                     let name = self.selected_instance().map(|i| i.meta.name.clone()).unwrap_or_default();
                     crumb(ui, &name, false);
                 }
                 View::Browse => {
                     crumb(ui, "Discover content", false);
-                }
-                View::Settings => {
-                    crumb(ui, "Settings", false);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -640,7 +852,7 @@ impl App {
                     ui.painter().circle_filled(r.center(), 4.0, color);
                 };
                 if let Some(s) = &self.jobs.status {
-                    ui.label(RichText::new(s).color(t::TEXT));
+                    ui.label(RichText::new(s).color(t::TEXT()));
                     ui.spinner();
                 } else if self.running_games > 0 {
                     let text = if self.running_games == 1 {
@@ -648,11 +860,11 @@ impl App {
                     } else {
                         format!("{} instances running", self.running_games)
                     };
-                    ui.label(RichText::new(text).color(t::HEADING));
-                    dot(ui, t::BRAND);
+                    ui.label(RichText::new(text).color(t::HEADING()));
+                    dot(ui, t::BRAND());
                 } else {
-                    ui.label(RichText::new("No instances running").color(t::SECONDARY));
-                    dot(ui, t::FAINT);
+                    ui.label(RichText::new("No instances running").color(t::SECONDARY()));
+                    dot(ui, t::FAINT());
                 }
             });
         });
@@ -664,18 +876,18 @@ impl App {
         }
         let mut close = None;
         for (i, n) in self.notices.iter().enumerate() {
-            let bar = if n.error { t::RED } else { t::BRAND };
+            let bar = if n.error { t::RED() } else { t::BRAND() };
             let r = egui::Frame::new()
-                .fill(t::RAISED)
+                .fill(t::RAISED())
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin { left: 20, right: 12, top: 10, bottom: 10 })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let w = ui.available_width() - 30.0;
-                        ui.add_sized([w, 0.0], egui::Label::new(RichText::new(&n.text).color(t::HEADING)).wrap());
+                        ui.add_sized([w, 0.0], egui::Label::new(RichText::new(&n.text).color(t::HEADING())).wrap());
                         if ui
-                            .add(egui::Button::new(RichText::new("✕").color(t::SECONDARY)).frame(false))
+                            .add(egui::Button::new(RichText::new("✕").color(t::SECONDARY())).frame(false))
                             .on_hover_text("Dismiss")
                             .clicked()
                         {
@@ -722,13 +934,11 @@ impl App {
             self.jobs.spawn_quiet(&ctx, move |_| {
                 let q = Query {
                     text: String::new(),
-                    kind: Kind::Modpack,
-                    game_version: None,
-                    loader: None,
-                    page: 0,
+                    kind: Some(Kind::Modpack),
                     page_size: 9,
                     curseforge: key.is_some(),
                     modrinth: true,
+                    ..Default::default()
                 };
                 Outcome::HomePacks(catalog::search(&q, key.as_deref()).hits)
             });
@@ -772,7 +982,7 @@ impl App {
                     ui.painter().rect_filled(
                         rect,
                         CornerRadius::same(16),
-                        if resp.hovered() { t::BUTTON } else { t::RAISED },
+                        if resp.hovered() { t::BUTTON() } else { t::RAISED() },
                     );
                     let tile = egui::Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(48.0));
                     t::paint_tile(ui, tile, &inst.meta.name, icon.as_ref());
@@ -783,7 +993,7 @@ impl App {
                         egui::pos2(x, rect.top() + 15.0),
                         &inst.meta.name,
                         t::bold_font(16.0),
-                        t::HEADING,
+                        t::HEADING(),
                         text_w,
                     );
                     let sub = format!(
@@ -798,7 +1008,7 @@ impl App {
                         egui::pos2(x, rect.top() + 40.0),
                         &sub,
                         egui::FontId::proportional(13.0),
-                        t::SECONDARY,
+                        t::SECONDARY(),
                         text_w,
                     );
                     let btn = egui::Rect::from_min_size(
@@ -819,7 +1029,7 @@ impl App {
             ui.label(t::bold("Discover a modpack", 20.0));
             ui.add_space(4.0);
             if self.home_packs.is_empty() {
-                ui.label(RichText::new("Loading popular modpacks…").color(t::SECONDARY));
+                ui.label(RichText::new("Loading popular modpacks…").color(t::SECONDARY()));
             }
             let gap = 12.0;
             let cols = ((ui.available_width() + gap) / (300.0 + gap)).floor().clamp(1.0, 3.0) as usize;
@@ -841,7 +1051,7 @@ impl App {
                                         ui.add(egui::Label::new(t::bold(&h.title, 16.0)).truncate());
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!("by {}", h.author)).color(t::SECONDARY),
+                                                RichText::new(format!("by {}", h.author)).color(t::SECONDARY()),
                                             )
                                             .truncate(),
                                         );
@@ -888,27 +1098,29 @@ impl App {
     fn ui_library(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut import_cf = false;
+        let mut import_mr = false;
         let mut import_file = false;
         let mut new_inst = false;
         let busy = self.jobs.busy();
         let mut play = None;
         let mut open = None;
+        let show_time = self.library.prefs.show_play_time;
         Self::page(ui, |ui| {
             self.ui_notices(ui);
             ui.horizontal(|ui| {
                 ui.label(t::heading("Library", 30.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if t::primary(ui, "+ Create instance", 38.0, true).clicked() {
+                    if t::glyph_button(ui, Glyph::Plus, "Create instance", true, true).clicked() {
                         new_inst = true;
                     }
-                    let imp = ui.add(
-                        egui::Button::new(RichText::new("Import").color(t::HEADING).font(t::bold_font(14.0)))
-                            .min_size(Vec2::new(0.0, 38.0)),
-                    );
+                    let imp = t::glyph_button(ui, Glyph::Download, "Import", false, true);
                     egui::Popup::menu(&imp).show(|ui| {
-                        ui.set_min_width(240.0);
+                        ui.set_min_width(250.0);
                         if ui.button("CurseForge instances…").clicked() {
                             import_cf = true;
+                        }
+                        if ui.button("Modrinth App instances…").clicked() {
+                            import_mr = true;
                         }
                         if ui.button("Modpack file (.zip / .mrpack)…").clicked() {
                             import_file = true;
@@ -917,20 +1129,38 @@ impl App {
                 });
             });
             ui.add_space(12.0);
+            let all = self.instances.len();
+            let packs = self.instances.iter().filter(|i| is_downloaded(i)).count();
+            t::tabs(
+                ui,
+                &mut self.lib_tab,
+                &[
+                    (LibTab::All, format!("All instances  {all}")),
+                    (LibTab::Downloaded, format!("Modpacks  {packs}")),
+                    (LibTab::Custom, format!("Custom  {}", all - packs)),
+                ],
+            );
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let all = self.instances.len();
-                let downloaded = self.instances.iter().filter(|i| is_downloaded(i)).count();
-                t::tabs(
-                    ui,
-                    &mut self.lib_tab,
-                    &[
-                        (LibTab::All, format!("All instances  {all}")),
-                        (LibTab::Downloaded, format!("Downloaded  {downloaded}")),
-                        (LibTab::Custom, format!("Custom  {}", all - downloaded)),
-                    ],
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    t::search_box(ui, &mut self.lib_filter, "Search instances…", 260.0);
+                let w = (ui.available_width() - 2.0 * 230.0 - 24.0).max(200.0);
+                t::search_box(ui, &mut self.lib_filter, "Search", w);
+                let sort = t::dropdown(ui, "Sort by", lib_sort_label(self.lib_sort), 230.0);
+                egui::Popup::menu(&sort).show(|ui| {
+                    ui.set_min_width(220.0);
+                    for s in [LibSort::Name, LibSort::LastPlayed, LibSort::PlayTime, LibSort::GameVersion] {
+                        if ui.selectable_label(self.lib_sort == s, lib_sort_label(s)).clicked() {
+                            self.lib_sort = s;
+                        }
+                    }
+                });
+                let group = t::dropdown(ui, "Group by", lib_group_label(self.lib_group), 230.0);
+                egui::Popup::menu(&group).show(|ui| {
+                    ui.set_min_width(220.0);
+                    for g in [LibGroup::None, LibGroup::Loader, LibGroup::GameVersion, LibGroup::Source] {
+                        if ui.selectable_label(self.lib_group == g, lib_group_label(g)).clicked() {
+                            self.lib_group = g;
+                        }
+                    }
                 });
             });
             ui.add_space(16.0);
@@ -940,19 +1170,26 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(t::bold("No instances yet", 20.0));
                     ui.label(
-                        RichText::new("Import your CurseForge instances, or install a modpack.").color(t::SECONDARY),
+                        RichText::new("Import from CurseForge or the Modrinth App, or install a modpack.")
+                            .color(t::SECONDARY()),
                     );
                     ui.add_space(10.0);
-                    if t::primary(ui, "Import from CurseForge", 40.0, true).clicked() {
-                        import_cf = true;
-                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - 420.0).max(0.0) / 2.0);
+                        if t::primary(ui, "Import from CurseForge", 40.0, true).clicked() {
+                            import_cf = true;
+                        }
+                        if t::secondary(ui, "Import from Modrinth App", true).clicked() {
+                            import_mr = true;
+                        }
+                    });
                 });
                 return;
             }
 
             let filter = self.lib_filter.to_lowercase();
             let tab = self.lib_tab;
-            let items: Vec<usize> = (0..self.instances.len())
+            let mut items: Vec<usize> = (0..self.instances.len())
                 .filter(|&i| {
                     let inst = &self.instances[i];
                     let tab_ok = match tab {
@@ -963,75 +1200,68 @@ impl App {
                     tab_ok && (filter.is_empty() || inst.meta.name.to_lowercase().contains(&filter))
                 })
                 .collect();
+            let insts = &self.instances;
+            items.sort_by(|&a, &b| {
+                let (a, b) = (&insts[a].meta, &insts[b].meta);
+                match self.lib_sort {
+                    LibSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    LibSort::LastPlayed => b.last_played.cmp(&a.last_played),
+                    LibSort::PlayTime => b.play_time_secs.cmp(&a.play_time_secs),
+                    LibSort::GameVersion => version_key(&b.minecraft_version).cmp(&version_key(&a.minecraft_version)),
+                }
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+            // Groups keep the sorted order inside them.
+            let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+            for i in items {
+                let key = lib_group_key(&self.instances[i], self.lib_group);
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, v)) => v.push(i),
+                    None => groups.push((key, vec![i])),
+                }
+            }
+            if self.lib_group == LibGroup::GameVersion {
+                groups.sort_by_key(|g| std::cmp::Reverse(version_key(&g.0)));
+            } else {
+                groups.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+
             let gap = 12.0;
-            let cols = ((ui.available_width() + gap) / (280.0 + gap)).floor().max(1.0) as usize;
+            let cols = ((ui.available_width() + gap) / (300.0 + gap)).floor().max(1.0) as usize;
             let w = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
-            for row in items.chunks(cols) {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for &i in row {
-                        let inst = &self.instances[i];
-                        let icon = self.icons.get(inst.meta.icon_url.as_deref());
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 88.0), egui::Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let hovered = resp.hovered();
-                        ui.painter().rect_filled(
-                            rect,
-                            CornerRadius::same(16),
-                            if hovered { t::BUTTON } else { t::RAISED },
-                        );
-                        let tile = egui::Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(64.0));
-                        t::paint_tile(ui, tile, &inst.meta.name, icon.as_ref());
-                        let x = tile.right() + 14.0;
-                        let text_w = rect.right() - x - if hovered { 60.0 } else { 14.0 };
-                        paint_line(
-                            ui,
-                            egui::pos2(x, rect.top() + 16.0),
-                            &inst.meta.name,
-                            t::bold_font(15.0),
-                            t::HEADING,
-                            text_w,
-                        );
-                        paint_line(
-                            ui,
-                            egui::pos2(x, rect.top() + 39.0),
-                            &instance_kind(inst),
-                            egui::FontId::proportional(13.0),
-                            t::TEXT,
-                            text_w,
-                        );
-                        let mods = match inst.meta.mods.len() {
-                            0 => "No mods".to_string(),
-                            1 => "1 mod".to_string(),
-                            n => format!("{n} mods"),
-                        };
-                        paint_line(
-                            ui,
-                            egui::pos2(x, rect.top() + 59.0),
-                            &mods,
-                            egui::FontId::proportional(12.0),
-                            t::FAINT,
-                            text_w,
-                        );
-                        if hovered && !busy {
-                            let c = egui::pos2(rect.right() - 34.0, rect.center().y);
-                            let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(c) <= 20.0);
-                            t::play_overlay(ui, c, 20.0, over);
-                            if resp.clicked() && over {
-                                play = Some(i);
-                                continue;
+            for (key, members) in &groups {
+                if self.lib_group != LibGroup::None {
+                    ui.horizontal(|ui| {
+                        ui.label(t::bold(key, 17.0));
+                        ui.label(RichText::new(members.len().to_string()).color(t::FAINT()));
+                    });
+                    ui.add_space(8.0);
+                }
+                for row in members.chunks(cols) {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &i in row {
+                            match self.library_card(ui, i, w, busy, show_time) {
+                                CardClick::Play => play = Some(i),
+                                CardClick::Open => open = Some(i),
+                                CardClick::None => {}
                             }
                         }
-                        if resp.clicked() {
-                            open = Some(i);
-                        }
-                    }
-                });
-                ui.add_space(gap);
+                    });
+                    ui.add_space(gap);
+                }
+                if self.lib_group != LibGroup::None {
+                    ui.add_space(10.0);
+                }
             }
         });
         if import_cf {
             self.open_cf_import(None);
+        }
+        if import_mr {
+            self.settings_open = true;
+            self.settings_tab = SettingsTab::Import;
+            self.scan_modrinth(&ctx);
         }
         if import_file {
             self.import_pack_file(&ctx);
@@ -1043,6 +1273,65 @@ impl App {
             self.play(&ctx, i);
         } else if let Some(i) = open {
             self.open_instance(i);
+        }
+    }
+
+    /// An instance card: icon, name, "loader version" with a gamepad, and play time.
+    fn library_card(&mut self, ui: &mut egui::Ui, i: usize, w: f32, busy: bool, show_time: bool) -> CardClick {
+        let inst = &self.instances[i];
+        let icon = self.icons.get(inst.meta.icon_url.as_deref());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 88.0), egui::Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hovered = resp.hovered();
+        ui.painter().rect_filled(rect, CornerRadius::same(16), if hovered { t::BUTTON() } else { t::RAISED() });
+        let tile = egui::Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(64.0));
+        t::paint_tile(ui, tile, &inst.meta.name, icon.as_ref());
+        let x = tile.right() + 14.0;
+        let text_w = rect.right() - x - if hovered { 60.0 } else { 14.0 };
+        let running = self.running.contains_key(&inst.dir);
+        paint_line(ui, egui::pos2(x, rect.top() + 14.0), &inst.meta.name, t::bold_font(15.0), t::HEADING(), text_w);
+        let loader = format!("{} {}", inst.meta.loader.kind.label(), inst.meta.minecraft_version);
+        let g = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 39.0), Vec2::splat(15.0));
+        t::glyph(ui, g, Glyph::Gamepad, t::SECONDARY());
+        paint_line(
+            ui,
+            egui::pos2(x + 21.0, rect.top() + 38.0),
+            &loader,
+            egui::FontId::proportional(13.0),
+            t::TEXT(),
+            text_w - 21.0,
+        );
+        let third = if running {
+            Some(("Running".to_string(), t::BRAND()))
+        } else if show_time && inst.meta.play_time_secs > 0 {
+            Some((format!("Played {}", play_time_text(inst.meta.play_time_secs)), t::FAINT()))
+        } else {
+            played_text(inst.meta.last_played).map(|s| (format!("Played {s}"), t::FAINT()))
+        };
+        if let Some((s, c)) = third {
+            let g = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 60.0), Vec2::splat(14.0));
+            t::glyph(ui, g, Glyph::Clock, c);
+            paint_line(
+                ui,
+                egui::pos2(x + 21.0, rect.top() + 59.0),
+                &s,
+                egui::FontId::proportional(12.0),
+                c,
+                text_w - 21.0,
+            );
+        }
+        if hovered && !busy {
+            let c = egui::pos2(rect.right() - 34.0, rect.center().y);
+            let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(c) <= 20.0);
+            t::play_overlay(ui, c, 20.0, over);
+            if resp.clicked() && over {
+                return CardClick::Play;
+            }
+        }
+        if resp.clicked() {
+            CardClick::Open
+        } else {
+            CardClick::None
         }
     }
 
@@ -1072,7 +1361,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.add(egui::Label::new(t::heading(&inst.meta.name, 28.0)).truncate());
-                    ui.label(RichText::new(instance_kind(&inst)).size(15.0).color(t::TEXT));
+                    ui.label(RichText::new(instance_kind(&inst)).size(15.0).color(t::TEXT()));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let played = played_text(inst.meta.last_played)
@@ -1086,11 +1375,13 @@ impl App {
                                     "CurseForge pack{}",
                                     version.as_ref().map(|v| format!(" {v}")).unwrap_or_default()
                                 ),
-                                t::CF_COLOR,
-                                t::CF_BG,
+                                t::CF_COLOR(),
+                                t::CF_BG(),
                             ),
-                            Origin::CurseForgeInstance { .. } => t::badge(ui, "From CurseForge", t::CF_COLOR, t::CF_BG),
-                            Origin::ModrinthPack { .. } => t::badge(ui, "Modrinth pack", t::BRAND, t::BRAND_BG),
+                            Origin::CurseForgeInstance { .. } => {
+                                t::badge(ui, "From CurseForge", t::CF_COLOR(), t::CF_BG())
+                            }
+                            Origin::ModrinthPack { .. } => t::badge(ui, "Modrinth pack", t::BRAND(), t::BRAND_BG()),
                             Origin::Created => {}
                         }
                         if let Some(m) = inst.meta.memory_mb {
@@ -1116,7 +1407,7 @@ impl App {
                         }
                         ui.separator();
                         let remove = ui
-                            .button(RichText::new("Remove from library").color(t::RED))
+                            .button(RichText::new("Remove from library").color(t::RED()))
                             .on_hover_text("Files on disk are not deleted.");
                         if remove.clicked() {
                             menu_action = Some("forget");
@@ -1245,7 +1536,7 @@ impl App {
                     }
                     if !updates.is_empty() {
                         let label = format!("Update all ({})", updates.len());
-                        if t::tinted(ui, &label, t::BRAND, t::BRAND_BG, !busy).clicked() {
+                        if t::tinted(ui, &label, t::BRAND(), t::BRAND_BG(), !busy).clicked() {
                             update_all = true;
                         }
                     } else if t::secondary(ui, "Check for updates", !busy).clicked() {
@@ -1307,12 +1598,12 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(t::bold("No content yet", 18.0));
                     ui.label(
-                        RichText::new("Use Add content to find mods on Modrinth and CurseForge.").color(t::SECONDARY),
+                        RichText::new("Use Add content to find mods on Modrinth and CurseForge.").color(t::SECONDARY()),
                     );
                 });
                 return;
             }
-            egui::Frame::new().fill(t::RAISED).corner_radius(CornerRadius::same(16)).show(ui, |ui| {
+            egui::Frame::new().fill(t::RAISED()).corner_radius(CornerRadius::same(16)).show(ui, |ui| {
                 // Column header.
                 let w = ui.available_width();
                 let file_col = (w * 0.3).clamp(160.0, 360.0);
@@ -1324,26 +1615,26 @@ impl App {
                     egui::Align2::LEFT_CENTER,
                     "Name",
                     hf.clone(),
-                    t::SECONDARY,
+                    t::SECONDARY(),
                 );
                 ui.painter().text(
                     egui::pos2(hr.right() - actions_w - file_col, hr.center().y),
                     egui::Align2::LEFT_CENTER,
                     "File",
                     hf.clone(),
-                    t::SECONDARY,
+                    t::SECONDARY(),
                 );
                 ui.painter().text(
                     egui::pos2(hr.right() - 20.0, hr.center().y),
                     egui::Align2::RIGHT_CENTER,
                     "Actions",
                     hf,
-                    t::SECONDARY,
+                    t::SECONDARY(),
                 );
-                ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, t::DIVIDER));
+                ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, t::DIVIDER()));
                 if rows.is_empty() {
                     ui.add_space(20.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Nothing matches.").color(t::SECONDARY)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new("Nothing matches.").color(t::SECONDARY())));
                     ui.add_space(20.0);
                     return;
                 }
@@ -1363,14 +1654,14 @@ impl App {
                                 ui.painter().rect_filled(
                                     rect.shrink2(Vec2::new(6.0, 2.0)),
                                     CornerRadius::same(12),
-                                    t::BUTTON,
+                                    t::BUTTON(),
                                 );
                             }
                             if range.start + n != last {
                                 ui.painter().hline(
                                     rect.shrink2(Vec2::new(20.0, 0.0)).x_range(),
                                     rect.bottom(),
-                                    Stroke::new(1.0, t::DIVIDER),
+                                    Stroke::new(1.0, t::DIVIDER()),
                                 );
                             }
                             let fade = |c: Color32| if m.enabled { c } else { c.gamma_multiply(0.45) };
@@ -1391,13 +1682,13 @@ impl App {
                                 egui::pos2(x, rect.top() + 15.0),
                                 m.title(),
                                 t::bold_font(15.0),
-                                fade(t::HEADING),
+                                fade(t::HEADING()),
                                 name_w,
                             );
                             let (src, color) = match m.source {
-                                ModSource::CurseForge { .. } => ("CurseForge", t::CF_COLOR),
-                                ModSource::Modrinth { .. } => ("Modrinth", t::BRAND),
-                                ModSource::Local => ("Added by hand", t::SECONDARY),
+                                ModSource::CurseForge { .. } => ("CurseForge", t::CF_COLOR()),
+                                ModSource::Modrinth { .. } => ("Modrinth", t::BRAND()),
+                                ModSource::Local => ("Added by hand", t::SECONDARY()),
                             };
                             paint_line(
                                 ui,
@@ -1412,7 +1703,7 @@ impl App {
                                 egui::pos2(rect.right() - actions_w - file_col, rect.center().y - 9.0),
                                 &m.file_name,
                                 egui::FontId::proportional(13.0),
-                                fade(t::SECONDARY),
+                                fade(t::SECONDARY()),
                                 file_col - 16.0,
                             );
                             // Actions: update button + toggle, right-aligned.
@@ -1430,7 +1721,7 @@ impl App {
                                     Vec2::new(94.0, 32.0),
                                 );
                                 let b = place(ui, brect, |ui: &mut egui::Ui| {
-                                    t::tinted(ui, "Update", t::BRAND, t::BRAND_BG, !busy)
+                                    t::tinted(ui, "Update", t::BRAND(), t::BRAND_BG(), !busy)
                                         .on_hover_text(format!("Update to {}", u.new_label))
                                 });
                                 if b.clicked() {
@@ -1471,7 +1762,7 @@ impl App {
                         .lost_focus();
                     ui.add_space(6.0);
                     ui.label(t::bold("Folder", 14.0));
-                    ui.label(RichText::new(inst.dir.display().to_string()).color(t::SECONDARY).monospace());
+                    ui.label(RichText::new(inst.dir.display().to_string()).color(t::SECONDARY()).monospace());
                 });
                 section(ui, "Java and memory", "Overrides the defaults in Settings for this instance only.", |ui| {
                     let mut custom = inst.meta.memory_mb.is_some();
@@ -1525,223 +1816,681 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let is_pack = self.browse.results_kind == Kind::Modpack;
-        let mut load_more = false;
+        let kind = self.browse.results_kind;
+        let mut goto_page: Option<u32> = None;
 
         Self::page(ui, |ui| {
             self.ui_notices(ui);
-            ui.label(t::heading("Discover content", 30.0));
-            ui.add_space(12.0);
-            if t::segmented(ui, &mut self.browse.kind, &[(Kind::Mod, "Mods"), (Kind::Modpack, "Modpacks")]) {
+            // Content type tabs.
+            let before = self.browse.kind;
+            let opts: Vec<(Kind, &str)> = Kind::ALL.iter().map(|k| (*k, k.label())).collect();
+            if t::segmented(ui, &mut self.browse.kind, &opts) {
+                if self.browse.kind.modrinth_type() != before.modrinth_type() {
+                    self.browse.categories.clear();
+                }
                 search = true;
             }
-            ui.add_space(16.0);
+            ui.add_space(12.0);
             ui.horizontal_top(|ui| {
-                // Filter sidebar.
-                let side_w = 260.0;
-                ui.allocate_ui_with_layout(Vec2::new(side_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(side_w);
-                    if self.browse.kind == Kind::Mod && !self.instances.is_empty() {
-                        t::card(ui, |ui| {
-                            ui.set_width(side_w - 32.0);
-                            ui.label(t::bold("Installing to", 15.0));
-                            let label = |i: &Instance| i.meta.name.clone();
-                            let current = self.selected_instance().map(label).unwrap_or_default();
-                            let mut pick = None;
-                            egui::ComboBox::from_id_salt("target").selected_text(current).width(side_w - 32.0).show_ui(
-                                ui,
-                                |ui| {
-                                    for (i, inst) in self.instances.iter().enumerate() {
-                                        if ui.selectable_label(self.selected == Some(i), label(inst)).clicked() {
-                                            pick = Some(i);
-                                        }
-                                    }
-                                },
-                            );
-                            if let Some(i) = pick {
-                                self.selected = Some(i);
-                                search = true;
-                            }
-                            if let Some(inst) = self.selected_instance() {
-                                ui.label(RichText::new(instance_kind(inst)).color(t::SECONDARY).size(13.0));
-                            }
-                            if ui.checkbox(&mut self.browse.match_instance, "Only compatible mods").changed() {
-                                search = true;
-                            }
-                        });
-                        ui.add_space(10.0);
-                    }
-                    t::card(ui, |ui| {
-                        ui.set_width(side_w - 32.0);
-                        ui.label(t::bold("Sources", 15.0));
-                        if ui.checkbox(&mut self.browse.modrinth, "Modrinth").changed() {
-                            search = true;
-                        }
-                        if ui.checkbox(&mut self.browse.curseforge, "CurseForge").changed() {
-                            search = true;
-                        }
-                        if self.browse.curseforge && self.cf_key().is_none() {
-                            ui.label(
-                                RichText::new("Add a CurseForge API key in Settings to include CurseForge.")
-                                    .color(t::FAINT)
-                                    .size(12.0),
-                            );
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-
-                // Results.
-                ui.vertical(|ui| {
-                    let w = ui.available_width();
-                    let hint = if self.browse.kind == Kind::Mod { "Search mods…" } else { "Search modpacks…" };
-                    let r = t::search_box(ui, &mut self.browse.text, hint, w);
+                let side_w = 270.0;
+                let main_w = (ui.available_width() - side_w - 16.0).max(360.0);
+                // Results column.
+                ui.allocate_ui_with_layout(Vec2::new(main_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(main_w);
+                    let hint = format!("Search {}…", self.browse.kind.label().to_lowercase());
+                    let r = t::search_box(ui, &mut self.browse.text, &hint, main_w);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         search = true;
                     }
                     ui.add_space(4.0);
-                    if self.browse.total > 0 {
-                        ui.label(
-                            RichText::new(format!("{} results", t::human(self.browse.total)))
-                                .color(t::SECONDARY)
-                                .size(13.0),
-                        );
-                    }
+                    ui.horizontal(|ui| {
+                        let sort = t::dropdown(ui, "Sort by", self.browse.sort.label(), 220.0);
+                        egui::Popup::menu(&sort).show(|ui| {
+                            ui.set_min_width(210.0);
+                            for s in Sort::ALL {
+                                if ui.selectable_label(self.browse.sort == s, s.label()).clicked() {
+                                    self.browse.sort = s;
+                                    search = true;
+                                }
+                            }
+                        });
+                        let view = t::dropdown(ui, "View", &self.browse.page_size.to_string(), 120.0);
+                        egui::Popup::menu(&view).show(|ui| {
+                            ui.set_min_width(110.0);
+                            for n in [20, 50, 100] {
+                                if ui.selectable_label(self.browse.page_size == n, n.to_string()).clicked() {
+                                    self.browse.page_size = n;
+                                    search = true;
+                                }
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(p) = pagination(ui, self.browse.page, self.pages()) {
+                                goto_page = Some(p);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
                     if self.browse.hits.is_empty() {
                         ui.add_space(30.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(if busy { "Searching…" } else { "No results" }).color(t::SECONDARY));
+                            ui.label(
+                                RichText::new(if busy { "Searching…" } else { "No results" }).color(t::SECONDARY()),
+                            );
                         });
                     }
                     for (i, h) in self.browse.hits.iter().enumerate() {
                         let icon = self.icons.get(h.icon_url.as_deref());
-                        t::card(ui, |ui| {
-                            ui.set_width(w - 32.0);
-                            ui.horizontal_top(|ui| {
-                                t::tile(ui, 96.0, &h.title, icon.as_ref());
-                                ui.add_space(6.0);
-                                let right_w = 150.0;
-                                let text_w = (ui.available_width() - right_w).max(120.0);
-                                ui.vertical(|ui| {
-                                    ui.set_width(text_w);
-                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let title = egui::Label::new(t::bold(&h.title, 18.0))
-                                            .truncate()
-                                            .sense(egui::Sense::click());
-                                        if ui.add(title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                            let _ = open::that(&h.page_url);
-                                        }
-                                        ui.label(RichText::new(format!("by {}", h.author)).color(t::SECONDARY));
-                                    });
-                                    summary(ui, &h.summary, 2);
-                                    ui.horizontal(|ui| {
-                                        source_tag(ui, h.source);
-                                    });
-                                });
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            downloads(ui, h.downloads);
-                                        });
-                                    });
-                                    ui.add_space(14.0);
-                                    let have = !is_pack && installed.contains(&h.id);
-                                    if have {
-                                        t::tinted(ui, "Installed", t::BRAND, t::BRAND_BG, false);
-                                    } else if t::primary(
-                                        ui,
-                                        if is_pack { "Install pack" } else { "Install" },
-                                        36.0,
-                                        !busy,
-                                    )
-                                    .clicked()
-                                    {
-                                        install = Some(i);
-                                    }
-                                });
-                            });
-                        });
-                        ui.add_space(4.0);
+                        let have = kind == Kind::Mod && installed.contains(&h.id);
+                        if result_card(ui, h, icon.as_ref(), have, busy, main_w) {
+                            install = Some(i);
+                        }
+                        ui.add_space(2.0);
                     }
-                    if (self.browse.hits.len() as u64) < self.browse.total && !busy && !self.browse.hits.is_empty() {
+                    if !self.browse.hits.is_empty() {
                         ui.add_space(6.0);
-                        ui.vertical_centered(|ui| {
-                            if t::secondary(ui, "Load more", true).clicked() {
-                                load_more = true;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(p) = pagination(ui, self.browse.page, self.pages()) {
+                                goto_page = Some(p);
                             }
                         });
                     }
                 });
+                ui.add_space(16.0);
+                // Filter sidebar.
+                ui.allocate_ui_with_layout(Vec2::new(side_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(side_w);
+                    search |= self.ui_browse_filters(ui, side_w);
+                });
             });
         });
-        if search || !self.browse.searched {
-            self.run_search(&ctx, false);
-        } else if load_more {
-            self.browse.page += 1;
+        if let Some(p) = goto_page {
+            self.browse.page = p;
             self.run_search(&ctx, true);
+        } else if search || !self.browse.searched {
+            self.run_search(&ctx, false);
         }
         if let Some(i) = install {
             let hit = self.browse.hits[i].clone();
-            let kind = self.browse.results_kind;
             self.install_hit(&ctx, hit, kind);
         }
     }
 
-    // ------------------------------------------------------------ settings
+    fn pages(&self) -> u32 {
+        let per = self.browse.page_size.max(1) as u64;
+        self.browse.page_total.div_ceil(per).clamp(1, 10_000) as u32
+    }
 
-    fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        Self::page(ui, |ui| {
-            self.ui_notices(ui);
-            ui.label(t::heading("Settings", 30.0));
-            ui.add_space(16.0);
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(Vec2::new(210.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(210.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    for (tab, label) in [
-                        (SettingsTab::Account, "Account"),
-                        (SettingsTab::CurseForge, "CurseForge"),
-                        (SettingsTab::Defaults, "Default instance options"),
-                        (SettingsTab::Storage, "Storage"),
-                    ] {
-                        let sel = self.settings_tab == tab;
-                        let b = egui::Button::new(RichText::new(label).font(t::bold_font(14.0)).color(if sel {
-                            t::BRAND
-                        } else {
-                            t::TEXT
-                        }))
-                        .fill(if sel { t::BRAND_BG } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(12))
-                        .min_size(Vec2::new(210.0, 38.0));
-                        if ui.add(b.wrap_mode(egui::TextWrapMode::Truncate)).clicked() {
-                            self.settings_tab = tab;
+    /// Right-hand filters. Returns true when a filter changed.
+    fn ui_browse_filters(&mut self, ui: &mut egui::Ui, w: f32) -> bool {
+        let mut changed = false;
+        self.want_versions(&ui.ctx().clone());
+        let kind = self.browse.kind;
+        // Where installs go.
+        if kind != Kind::Modpack && !self.instances.is_empty() {
+            t::card(ui, |ui| {
+                ui.set_width(w - 32.0);
+                ui.label(t::bold("Install to", 15.0));
+                let current = self.selected_instance().map(|i| i.meta.name.clone()).unwrap_or_default();
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("target").selected_text(current).width(w - 32.0).show_ui(ui, |ui| {
+                    for (i, inst) in self.instances.iter().enumerate() {
+                        if ui.selectable_label(self.selected == Some(i), &inst.meta.name).clicked() {
+                            pick = Some(i);
                         }
                     }
                 });
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(680.0);
-                    match self.settings_tab {
-                        SettingsTab::Account => self.settings_account(ui, &ctx),
-                        SettingsTab::CurseForge => self.settings_curseforge(ui),
-                        SettingsTab::Defaults => self.settings_defaults(ui),
-                        SettingsTab::Storage => self.settings_storage(ui),
+                if let Some(i) = pick {
+                    self.selected = Some(i);
+                    changed = true;
+                }
+                if ui.checkbox(&mut self.browse.match_instance, "Only show compatible").changed() {
+                    changed = true;
+                }
+            });
+            ui.add_space(8.0);
+        }
+        let cf_missing = self.cf_key().is_none();
+        let mut collapsed = std::mem::take(&mut self.browse.collapsed);
+        egui::Frame::new().fill(t::RAISED()).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(6)).show(
+            ui,
+            |ui| {
+                ui.set_width(w - 12.0);
+                // Category.
+                let names: Vec<(String, Option<String>)> = self.category_list(kind);
+                if !names.is_empty() {
+                    changed |= filter_section(ui, &mut collapsed, "Category", |ui| {
+                        let mut c = false;
+                        for (name, svg) in &names {
+                            let on = self.browse.categories.contains(name);
+                            let icon = svg.as_deref().and_then(|s| self.icons.svg(&format!("cat:{name}"), s));
+                            if filter_option(ui, &pretty(name), on, icon.as_ref()) {
+                                if on {
+                                    self.browse.categories.remove(name);
+                                } else {
+                                    self.browse.categories.insert(name.clone());
+                                }
+                                c = true;
+                            }
+                        }
+                        c
+                    });
+                }
+                // Environment.
+                if matches!(kind, Kind::Mod | Kind::Modpack) {
+                    changed |= filter_section(ui, &mut collapsed, "Environment", |ui| {
+                        let mut c = false;
+                        if filter_option(ui, "Client", self.browse.client_side, None) {
+                            self.browse.client_side = !self.browse.client_side;
+                            c = true;
+                        }
+                        if filter_option(ui, "Server", self.browse.server_side, None) {
+                            self.browse.server_side = !self.browse.server_side;
+                            c = true;
+                        }
+                        c
+                    });
+                }
+                // Game version and loader (the instance's when matching).
+                let locked = self.browse.match_instance && kind != Kind::Modpack && self.selected_instance().is_some();
+                let (inst_ver, inst_loader) = self.browse_filters();
+                changed |= filter_section(ui, &mut collapsed, "Game version", |ui| {
+                    if locked {
+                        ui.label(
+                            RichText::new(format!("{} (from the instance)", inst_ver.clone().unwrap_or_default()))
+                                .color(t::SECONDARY()),
+                        );
+                        return false;
                     }
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "UniLoader {} · no ads, no accounts, no tracking.",
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .color(t::FAINT),
-                    );
+                    let mut c = false;
+                    let shown: Vec<String> = self
+                        .mc_versions
+                        .iter()
+                        .take(if self.browse.all_versions { usize::MAX } else { 12 })
+                        .cloned()
+                        .collect();
+                    if shown.is_empty() {
+                        ui.label(RichText::new("Loading versions…").color(t::SECONDARY()));
+                    }
+                    for v in shown {
+                        let on = self.browse.game_version.as_deref() == Some(v.as_str());
+                        if filter_option(ui, &v, on, None) {
+                            self.browse.game_version = if on { None } else { Some(v) };
+                            c = true;
+                        }
+                    }
+                    if self.mc_versions.len() > 12 {
+                        let label = if self.browse.all_versions { "Show fewer" } else { "Show all versions" };
+                        if ui.link(label).clicked() {
+                            self.browse.all_versions = !self.browse.all_versions;
+                        }
+                    }
+                    c
                 });
+                if kind.uses_loader() {
+                    changed |= filter_section(ui, &mut collapsed, "Loader", |ui| {
+                        if locked {
+                            let l = inst_loader.map(|l| l.label()).unwrap_or("Any");
+                            ui.label(RichText::new(format!("{l} (from the instance)")).color(t::SECONDARY()));
+                            return false;
+                        }
+                        let mut c = false;
+                        for l in [LoaderKind::Fabric, LoaderKind::Forge, LoaderKind::NeoForge, LoaderKind::Quilt] {
+                            let on = self.browse.loader == Some(l);
+                            if filter_option(ui, l.label(), on, None) {
+                                self.browse.loader = if on { None } else { Some(l) };
+                                c = true;
+                            }
+                        }
+                        c
+                    });
+                }
+                changed |= filter_section(ui, &mut collapsed, "License", |ui| {
+                    let on = self.browse.open_source;
+                    if filter_option(ui, "Open source", on, None) {
+                        self.browse.open_source = !on;
+                        return true;
+                    }
+                    false
+                });
+                changed |= filter_section(ui, &mut collapsed, "Sources", |ui| {
+                    let mut c = false;
+                    if filter_option(ui, "Modrinth", self.browse.modrinth, None) {
+                        self.browse.modrinth = !self.browse.modrinth;
+                        c = true;
+                    }
+                    if filter_option(ui, "CurseForge", self.browse.curseforge, None) {
+                        self.browse.curseforge = !self.browse.curseforge;
+                        c = true;
+                    }
+                    let modrinth_only = !self.browse.categories.is_empty()
+                        || self.browse.client_side
+                        || self.browse.server_side
+                        || self.browse.open_source;
+                    let note = if self.browse.curseforge && cf_missing {
+                        Some("Add a CurseForge API key in Settings to include CurseForge.")
+                    } else if self.browse.curseforge && modrinth_only {
+                        Some("Category, environment and license filters only search Modrinth.")
+                    } else {
+                        None
+                    };
+                    if let Some(n) = note {
+                        ui.add(egui::Label::new(RichText::new(n).color(t::FAINT()).size(12.0)).wrap());
+                    }
+                    c
+                });
+            },
+        );
+        self.browse.collapsed = collapsed;
+        changed
+    }
+
+    /// Category names for a content type, from Modrinth's tags (with icons)
+    /// or a built-in list when offline.
+    fn category_list(&self, kind: Kind) -> Vec<(String, Option<String>)> {
+        let ty = kind.modrinth_type();
+        let mut out: Vec<(String, Option<String>)> = self
+            .categories
+            .iter()
+            .filter(|c| c.project_type == ty && c.header == "categories")
+            .map(|c| (c.name.clone(), Some(c.icon.clone()).filter(|i| !i.is_empty())))
+            .collect();
+        if out.is_empty() {
+            out = fallback_categories(kind).iter().map(|n| (n.to_string(), None)).collect();
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    // ------------------------------------------------------------ settings
+
+    /// Settings as a window over the app, like the Modrinth app's.
+    fn ui_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let size = Vec2::new((screen.width() - 80.0).min(980.0), (screen.height() - 80.0).min(680.0));
+        let frame = egui::Frame::new()
+            .fill(t::PAGE())
+            .corner_radius(CornerRadius::same(18))
+            .stroke(Stroke::new(1.0, t::DIVIDER()))
+            .inner_margin(Margin::same(0));
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("settings")).frame(frame).show(ctx, |ui| {
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            // Header.
+            ui.allocate_ui_with_layout(
+                Vec2::new(size.x, 64.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add_space(24.0);
+                    ui.label(t::heading("Settings", 20.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(16.0);
+                        if t::icon_button(ui, Glyph::Close, 36.0, "Close").clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            let (line, _) = ui.allocate_exact_size(Vec2::new(size.x, 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0.0, t::DIVIDER());
+            let body_h = size.y - 65.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Left tabs.
+                ui.allocate_ui_with_layout(Vec2::new(250.0, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_size(Vec2::new(250.0, body_h));
+                    ui.add_space(14.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for (tab, g, label) in SETTINGS_TABS {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            if settings_tab_button(ui, g, label, self.settings_tab == tab).clicked() {
+                                self.settings_tab = tab;
+                            }
+                        });
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.label(RichText::new(os_label()).color(t::FAINT()).size(12.0));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.label(
+                                RichText::new(format!("UniLoader {}", env!("CARGO_PKG_VERSION")))
+                                    .color(t::FAINT())
+                                    .size(12.0),
+                            );
+                        });
+                    });
+                });
+                let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, body_h), egui::Sense::hover());
+                ui.painter().rect_filled(sep, 0.0, t::DIVIDER());
+                // Tab content.
+                let content_w = size.x - 251.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(content_w, body_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_size(Vec2::new(content_w, body_h));
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            egui::Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
+                                ui.set_width(content_w - 56.0);
+                                self.ui_notices(ui);
+                                match self.settings_tab {
+                                    SettingsTab::Appearance => self.settings_appearance(ui),
+                                    SettingsTab::Account => self.settings_account(ui, ctx),
+                                    SettingsTab::CurseForge => self.settings_curseforge(ui),
+                                    SettingsTab::Privacy => settings_privacy(ui),
+                                    SettingsTab::Java => self.settings_java(ui, ctx),
+                                    SettingsTab::Defaults => self.settings_defaults(ui),
+                                    SettingsTab::Resources => self.settings_resources(ui, ctx),
+                                    SettingsTab::Import => self.settings_import(ui, ctx),
+                                }
+                            });
+                        });
+                    },
+                );
             });
         });
+        if close || modal.should_close() {
+            self.settings_open = false;
+        }
+    }
+
+    fn save_prefs(&mut self) {
+        self.save_library();
+    }
+
+    fn settings_appearance(&mut self, ui: &mut egui::Ui) {
+        ui.label(t::bold("Color theme", 16.0));
+        ui.label(RichText::new("Select your preferred color theme for UniLoader.").color(t::SECONDARY()));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for (theme, name) in [(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::Oled, "OLED")] {
+                if theme_card(ui, theme, name, self.library.prefs.theme == theme).clicked() {
+                    self.library.prefs.theme = theme;
+                    t::set_theme(ui.ctx(), theme);
+                    self.save_prefs();
+                }
+            }
+        });
+        ui.add_space(22.0);
+        let mut changed = false;
+        t::setting_row(ui, "Minimize launcher", "Minimize UniLoader when a Minecraft process starts.", |ui| {
+            changed |= t::toggle(ui, &mut self.library.prefs.minimize_on_launch).changed();
+        });
+        t::setting_row(ui, "Show play time", "Show how long you've played each instance in the library.", |ui| {
+            changed |= t::toggle(ui, &mut self.library.prefs.show_play_time).changed();
+        });
+        t::setting_row(ui, "Default landing page", "Change the page UniLoader opens on.", |ui| {
+            let cur = if self.library.prefs.default_page == "library" { "Library" } else { "Home" };
+            let r = t::dropdown(ui, "Page", cur, 170.0);
+            egui::Popup::menu(&r).show(|ui| {
+                ui.set_min_width(160.0);
+                for (key, label) in [("home", "Home"), ("library", "Library")] {
+                    if ui.selectable_label(self.library.prefs.default_page == key, label).clicked() {
+                        self.library.prefs.default_page = key.into();
+                        changed = true;
+                    }
+                }
+            });
+        });
+        if changed {
+            self.save_prefs();
+        }
+    }
+
+    fn settings_java(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(t::bold("Java installations", 16.0));
+        ui.label(
+            RichText::new(
+                "Minecraft picks a Java version per game version. Leave a row empty to let UniLoader \
+                 download the right one from Mojang when needed.",
+            )
+            .color(t::SECONDARY()),
+        );
+        ui.add_space(16.0);
+        let busy = self.java_busy;
+        for major in [25u32, 21, 17, 8] {
+            let text = self.java_edit.entry(major).or_insert_with(|| {
+                self.library.prefs.java_paths.get(&major).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+            });
+            ui.label(t::bold(format!("Java {major} location"), 15.0));
+            ui.add_space(4.0);
+            let mut commit = false;
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 450.0).max(160.0);
+                let r = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text("/path/to/java")
+                        .desired_width(w)
+                        .margin(Margin::symmetric(12, 9)),
+                );
+                commit |= r.lost_focus();
+                let path = text.trim();
+                let ok = !path.is_empty() && std::path::Path::new(path).is_file();
+                let (g, c) = if ok { (Glyph::Check, t::BRAND()) } else { (Glyph::Close, t::RED()) };
+                if !path.is_empty() {
+                    t::inline_glyph(ui, g, 18.0, c);
+                } else {
+                    ui.add_space(26.0);
+                }
+                if t::glyph_button(ui, Glyph::Download, "Install recommended", false, !busy).clicked() {
+                    self.java_busy = true;
+                    let root = GameRoot::new(paths::game_root_dir());
+                    self.jobs.spawn(ctx, "Installing Java…", move |r| {
+                        match java::install_major(&root, major, &|s| r.progress(s)) {
+                            Ok(path) => Outcome::JavaInstalled { major, path },
+                            Err(e) => Outcome::Error(format!("Couldn't install Java {major}: {e}")),
+                        }
+                    });
+                }
+                if t::glyph_button(ui, Glyph::Search, "Detect", false, !busy).clicked() {
+                    self.java_busy = true;
+                    let root = GameRoot::new(paths::game_root_dir());
+                    self.jobs.spawn_quiet(ctx, move |_| Outcome::JavaFound {
+                        found: java::detect(&root),
+                        for_major: Some(major),
+                    });
+                }
+                if t::glyph_button(ui, Glyph::Folder, "Browse", false, true).clicked() {
+                    if let Some(p) = crate::dialogs::pick_java() {
+                        *text = p.to_string_lossy().into_owned();
+                        commit = true;
+                    }
+                }
+            });
+            if commit {
+                let p = text.trim().to_string();
+                if p.is_empty() {
+                    self.library.prefs.java_paths.remove(&major);
+                } else {
+                    self.library.prefs.java_paths.insert(major, PathBuf::from(p));
+                }
+                self.save_prefs();
+            }
+            ui.add_space(16.0);
+        }
+        if !self.java_found.is_empty() {
+            ui.label(t::bold("Found on this PC", 15.0));
+            ui.add_space(4.0);
+            for j in &self.java_found {
+                ui.horizontal(|ui| {
+                    t::badge(ui, format!("Java {}", j.major), t::BRAND(), t::BRAND_BG());
+                    ui.label(RichText::new(&j.version).color(t::TEXT()));
+                    ui.label(RichText::new(j.path.display().to_string()).monospace().size(12.0).color(t::FAINT()));
+                });
+            }
+        }
+    }
+
+    fn settings_defaults(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        ui.label(t::bold("Default instance options", 16.0));
+        ui.label(RichText::new("Used by every instance that doesn't set its own.").color(t::SECONDARY()));
+        ui.add_space(16.0);
+        ui.label(t::bold("Memory allocated", 15.0));
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::Slider::new(&mut self.settings_memory, 1024..=32768).step_by(512.0).suffix(" MB"));
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                self.library.default_memory_mb = Some(self.settings_memory);
+                changed = true;
+            }
+        });
+        ui.add_space(16.0);
+        ui.label(t::bold("Java arguments", 15.0));
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut self.library.prefs.default_java_args)
+                .hint_text("-XX:+UseG1GC")
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(12, 9)),
+        );
+        changed |= r.lost_focus();
+        ui.add_space(16.0);
+        t::setting_row(ui, "Fullscreen", "Start Minecraft in fullscreen.", |ui| {
+            changed |= t::toggle(ui, &mut self.library.prefs.fullscreen).changed();
+        });
+        ui.add_enabled_ui(!self.library.prefs.fullscreen, |ui| {
+            ui.label(t::bold("Window size", 15.0));
+            ui.label(RichText::new("Leave empty to let Minecraft choose.").color(t::SECONDARY()));
+            ui.horizontal(|ui| {
+                for (label, v) in
+                    [("Width", &mut self.library.prefs.window_width), ("Height", &mut self.library.prefs.window_height)]
+                {
+                    ui.label(RichText::new(label).color(t::TEXT()));
+                    let mut s = v.map(|n| n.to_string()).unwrap_or_default();
+                    let r =
+                        ui.add(egui::TextEdit::singleline(&mut s).desired_width(90.0).margin(Margin::symmetric(10, 8)));
+                    if r.changed() {
+                        *v = s.trim().parse().ok();
+                    }
+                    changed |= r.lost_focus();
+                    ui.add_space(10.0);
+                }
+            });
+        });
+        if changed {
+            self.save_prefs();
+        }
+    }
+
+    fn settings_resources(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.sizes.is_none() {
+            self.sizes = Some((u64::MAX, u64::MAX));
+            self.jobs.spawn_quiet(ctx, |_| {
+                Outcome::Sizes(dir_size(&paths::data_dir().join("icons")), dir_size(&paths::game_root_dir()))
+            });
+        }
+        let mut changed = false;
+        ui.label(t::bold("Resource management", 16.0));
+        ui.add_space(12.0);
+        for (label, dir) in [
+            ("Instances folder", self.instances_root.clone()),
+            ("Game files and Java", paths::game_root_dir()),
+            ("App data", paths::data_dir()),
+        ] {
+            t::setting_row(ui, label, &dir.display().to_string(), |ui| {
+                if t::glyph_button(ui, Glyph::Folder, "Open", false, true).clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = open::that(&dir);
+                }
+            });
+        }
+        let (icons, game) = self.sizes.unwrap_or((u64::MAX, u64::MAX));
+        let size = |n: u64| if n == u64::MAX { "Measuring…".to_string() } else { human_bytes(n) };
+        t::setting_row(ui, "Icon cache", &format!("Mod and pack icons: {}", size(icons)), |ui| {
+            if t::secondary(ui, "Clear cache", icons != u64::MAX).clicked() {
+                let _ = std::fs::remove_dir_all(paths::data_dir().join("icons"));
+                self.sizes = None;
+                self.info("Icon cache cleared. Icons download again as you browse.");
+            }
+        });
+        t::setting_row(ui, "Shared game files", &format!("Libraries, assets and Java: {}", size(game)), |_| {});
+        t::setting_row(ui, "Maximum concurrent downloads", "How many files UniLoader downloads at once.", |ui| {
+            let r = ui.add(egui::Slider::new(&mut self.library.prefs.max_concurrent_downloads, 1..=32));
+            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+        });
+        t::setting_row(
+            ui,
+            "Reuse other launchers' files",
+            "Copy libraries and assets the Modrinth App or Minecraft Launcher already downloaded, instead of downloading them again.",
+            |ui| {
+                changed |= t::toggle(ui, &mut self.library.prefs.reuse_other_launchers).changed();
+            },
+        );
+        if changed {
+            self.apply_download_prefs();
+            self.save_prefs();
+        }
+    }
+
+    fn settings_import(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(t::bold("Modrinth App", 16.0));
+        ui.label(
+            RichText::new(
+                "Use your Modrinth App instances in UniLoader. They stay where they are, so both apps keep working.",
+            )
+            .color(t::SECONDARY()),
+        );
+        ui.add_space(10.0);
+        let mut import = None;
+        match &mut self.mr_profiles {
+            None => {
+                if t::glyph_button(ui, Glyph::Search, "Find Modrinth App instances", false, true).clicked() {
+                    self.scan_modrinth(ctx);
+                }
+            }
+            Some(list) if list.is_empty() => {
+                ui.label(RichText::new("No Modrinth App instances found on this PC.").color(t::FAINT()));
+            }
+            Some(list) => {
+                for (p, pick) in list.iter_mut() {
+                    let known = self.library.instance_dirs.contains(&p.dir);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(!known, egui::Checkbox::without_text(pick));
+                        let icon = self.icons.get(p.icon.as_ref().map(|i| i.to_string_lossy()).as_deref());
+                        t::tile(ui, 40.0, &p.name, icon.as_ref());
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(t::bold(&p.name, 15.0));
+                            let mut sub = format!("{} {}", p.loader.label(), p.game_version);
+                            if known {
+                                sub.push_str("  ·  already in UniLoader");
+                            }
+                            ui.label(RichText::new(sub).color(t::SECONDARY()));
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                let picked: Vec<AppProfile> = list
+                    .iter()
+                    .filter(|(p, s)| *s && !self.library.instance_dirs.contains(&p.dir))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                ui.add_space(6.0);
+                if t::primary(ui, &format!("Import {} instance(s)", picked.len()), 38.0, !picked.is_empty()).clicked() {
+                    import = Some(picked);
+                }
+            }
+        }
+        if let Some(p) = import {
+            self.import_modrinth(ctx, p);
+        }
+        ui.add_space(24.0);
+        ui.label(t::bold("CurseForge", 16.0));
+        ui.label(RichText::new("Add instances from the CurseForge app's Instances folder.").color(t::SECONDARY()));
+        ui.add_space(10.0);
+        if t::glyph_button(ui, Glyph::Download, "Import CurseForge instances", false, true).clicked() {
+            self.settings_open = false;
+            self.open_cf_import(None);
+        }
     }
 
     fn settings_account(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1760,7 +2509,7 @@ impl App {
                     });
                 }
                 None => {
-                    ui.label(RichText::new("Not signed in.").color(t::SECONDARY));
+                    ui.label(RichText::new("Not signed in.").color(t::SECONDARY()));
                 }
             }
             ui.add_space(6.0);
@@ -1781,21 +2530,21 @@ impl App {
                 RichText::new(
                     "Microsoft only lets approved apps sign in to Minecraft. The README explains how to get an id.",
                 )
-                .color(t::FAINT)
+                .color(t::FAINT())
                 .size(12.0),
             );
             ui.add_space(6.0);
             if let Some(dc) = &self.device_code {
-                t::card_with(ui, t::BRAND_BG, |ui| {
-                    ui.label(RichText::new("In the browser window that opened, enter this code:").color(t::HEADING));
+                t::card_with(ui, t::BRAND_BG(), |ui| {
+                    ui.label(RichText::new("In the browser window that opened, enter this code:").color(t::HEADING()));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&dc.user_code).monospace().size(24.0).strong().color(t::BRAND));
+                        ui.label(RichText::new(&dc.user_code).monospace().size(24.0).strong().color(t::BRAND()));
                         if t::secondary(ui, "Copy", true).clicked() {
                             ui.ctx().copy_text(dc.user_code.clone());
                         }
                     });
                     ui.hyperlink(&dc.verification_uri);
-                    ui.label(RichText::new("Waiting for you to finish signing in…").color(t::TEXT));
+                    ui.label(RichText::new("Waiting for you to finish signing in…").color(t::TEXT()));
                 });
             } else if t::primary(ui, "Sign in with Microsoft", 38.0, !self.settings_client_id.trim().is_empty())
                 .clicked()
@@ -1848,41 +2597,6 @@ impl App {
         );
     }
 
-    fn settings_defaults(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Memory", "Used by instances that don't set their own.", |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut self.settings_memory, 1024..=32768).step_by(512.0).suffix(" MB"));
-                if t::secondary(ui, "Save", true).clicked() {
-                    self.library.default_memory_mb = Some(self.settings_memory);
-                    self.save_library();
-                }
-            });
-        });
-    }
-
-    fn settings_storage(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Storage", "Where new instances and shared game files go.", |ui| {
-            for (label, dir) in
-                [("Instances", self.instances_root.clone()), ("Game files and Java", paths::game_root_dir())]
-            {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(t::bold(label, 14.0));
-                        ui.label(RichText::new(dir.display().to_string()).monospace().color(t::SECONDARY));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if t::secondary(ui, "Open", true).clicked() {
-                            let _ = std::fs::create_dir_all(&dir);
-                            let _ = open::that(&dir);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-            }
-        });
-    }
-
     fn open_new_instance(&mut self, ctx: &egui::Context) {
         self.new_instance = Some(NewInstance {
             name: String::new(),
@@ -1890,7 +2604,13 @@ impl App {
             loader: LoaderKind::Fabric,
             loader_version: String::new(),
         });
-        if self.mc_versions.is_empty() {
+        self.want_versions(ctx);
+    }
+
+    /// Load the Minecraft release list once, for the version pickers.
+    fn want_versions(&mut self, ctx: &egui::Context) {
+        if self.mc_versions.is_empty() && !self.versions_requested {
+            self.versions_requested = true;
             self.jobs.spawn_quiet(ctx, |_| match launcher::version::minecraft_releases() {
                 Ok(v) => Outcome::Versions(v),
                 Err(e) => Outcome::Error(format!("Couldn't load Minecraft versions: {e}")),
@@ -1909,7 +2629,7 @@ impl App {
             .default_width(420.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(RichText::new("Name").color(t::TEXT));
+                ui.label(RichText::new("Name").color(t::TEXT()));
                 ui.add(
                     egui::TextEdit::singleline(&mut ni.name)
                         .hint_text("My instance")
@@ -1917,7 +2637,7 @@ impl App {
                         .margin(Margin::symmetric(10, 8)),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("Minecraft version").color(t::TEXT));
+                ui.label(RichText::new("Minecraft version").color(t::TEXT()));
                 if ni.mc.is_empty() {
                     if let Some(v) = self.mc_versions.first() {
                         ni.mc = v.clone();
@@ -1933,7 +2653,7 @@ impl App {
                     },
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("Mod loader").color(t::TEXT));
+                ui.label(RichText::new("Mod loader").color(t::TEXT()));
                 t::segmented(
                     ui,
                     &mut ni.loader,
@@ -1947,7 +2667,7 @@ impl App {
                 );
                 if ni.loader != LoaderKind::Vanilla {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Loader version").color(t::TEXT));
+                    ui.label(RichText::new("Loader version").color(t::TEXT()));
                     ui.add(
                         egui::TextEdit::singleline(&mut ni.loader_version)
                             .hint_text("Leave empty for the latest")
@@ -2005,7 +2725,7 @@ impl App {
                     RichText::new(
                         "UniLoader uses your CurseForge instances where they are. It only adds a small uniloader.json to each one, and CurseForge keeps working with them.",
                     )
-                    .color(t::TEXT),
+                    .color(t::TEXT()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -2014,7 +2734,7 @@ impl App {
                     } else {
                         imp.root.display().to_string()
                     };
-                    ui.label(RichText::new(text).monospace().color(t::SECONDARY));
+                    ui.label(RichText::new(text).monospace().color(t::SECONDARY()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if t::secondary(ui, "Choose folder…", true).clicked() {
                             choose = true;
@@ -2023,7 +2743,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 egui::Frame::new()
-                    .stroke(Stroke::new(1.0, t::DIVIDER))
+                    .stroke(Stroke::new(1.0, t::DIVIDER()))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
@@ -2034,7 +2754,7 @@ impl App {
                                     RichText::new(
                                         "No CurseForge instances here. Pick the folder that holds your instance folders (each has a minecraftinstance.json).",
                                     )
-                                    .color(t::SECONDARY),
+                                    .color(t::SECONDARY()),
                                 );
                             }
                             for (_, name, on) in &mut imp.found {
@@ -2094,7 +2814,7 @@ fn section(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut
         ui.set_width(ui.available_width());
         ui.label(t::bold(title, 17.0));
         if !subtitle.is_empty() {
-            ui.label(RichText::new(subtitle).color(t::SECONDARY));
+            ui.label(RichText::new(subtitle).color(t::SECONDARY()));
         }
         ui.add_space(8.0);
         add(ui);
@@ -2122,7 +2842,7 @@ fn paint_line(ui: &egui::Ui, pos: egui::Pos2, text: &str, font: egui::FontId, co
 fn summary(ui: &mut egui::Ui, text: &str, rows: usize) {
     let mut job = egui::text::LayoutJob::single_section(
         text.to_string(),
-        egui::TextFormat { font_id: egui::FontId::proportional(14.0), color: t::TEXT, ..Default::default() },
+        egui::TextFormat { font_id: egui::FontId::proportional(14.0), color: t::TEXT(), ..Default::default() },
     );
     job.wrap = egui::text::TextWrapping {
         max_width: ui.available_width(),
@@ -2132,21 +2852,21 @@ fn summary(ui: &mut egui::Ui, text: &str, rows: usize) {
     };
     let galley = ui.painter().layout_job(job);
     let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-    ui.painter().galley(rect.min, galley, t::TEXT);
+    ui.painter().galley(rect.min, galley, t::TEXT());
 }
 
 fn source_tag(ui: &mut egui::Ui, source: Source) {
     match source {
-        Source::Modrinth => t::badge(ui, "Modrinth", t::BRAND, t::BRAND_BG),
-        Source::CurseForge => t::badge(ui, "CurseForge", t::CF_COLOR, t::CF_BG),
+        Source::Modrinth => t::badge(ui, "Modrinth", t::BRAND(), t::BRAND_BG()),
+        Source::CurseForge => t::badge(ui, "CurseForge", t::CF_COLOR(), t::CF_BG()),
     }
 }
 
 fn downloads(ui: &mut egui::Ui, n: u64) {
     ui.spacing_mut().item_spacing.x = 4.0;
-    ui.label(RichText::new(format!("{} downloads", t::human(n))).color(t::TEXT));
+    ui.label(RichText::new(format!("{} downloads", t::human(n))).color(t::TEXT()));
     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-    t::glyph(ui, r, Glyph::Download, t::SECONDARY);
+    t::glyph(ui, r, Glyph::Download, t::SECONDARY());
 }
 
 /// "Fabric 0.16.5 · Minecraft 1.20.1"
@@ -2156,6 +2876,10 @@ fn instance_kind(inst: &Instance) -> String {
 
 fn is_downloaded(inst: &Instance) -> bool {
     matches!(inst.meta.origin, Origin::CurseForgePack { .. } | Origin::ModrinthPack { .. })
+}
+
+fn dirs_appdata() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
 }
 
 fn played_text(ts: Option<u64>) -> Option<String> {
@@ -2177,25 +2901,43 @@ impl App {
     /// Headless design review only: show a screen with sample results.
     #[doc(hidden)]
     pub fn demo(&mut self, view: &str, hits: Vec<Hit>) {
+        let (view, theme) = view.split_once('@').unwrap_or((view, "dark"));
+        let theme = match theme {
+            "light" => Theme::Light,
+            "oled" => Theme::Oled,
+            _ => Theme::Dark,
+        };
+        t::set_theme(&self.ctx, theme);
         self.cf_import = None;
         self.view = match view {
             "home" => View::Home,
             "instance" => View::Instance,
             "browse" => View::Browse,
-            "settings" => View::Settings,
             _ => View::Library,
         };
         self.metadata_fetched.extend(self.instances.iter().map(|i| i.dir.clone()));
         if view == "instance" {
             self.selected = Some(0);
         }
-        if view == "settings" {
-            self.settings_tab = SettingsTab::CurseForge;
+        if let Some(tab) = view.strip_prefix("settings") {
+            self.settings_open = true;
+            self.settings_tab = match tab {
+                "-java" => SettingsTab::Java,
+                "-resources" => SettingsTab::Resources,
+                _ => SettingsTab::Appearance,
+            };
         }
         self.home_requested = true;
         self.home_packs = hits.iter().take(6).cloned().collect();
         self.browse.hits = hits;
-        self.browse.total = 200;
+        self.mc_versions = ["1.21.4", "1.21.3", "1.21.1", "1.20.6", "1.20.4", "1.20.1", "1.19.2", "1.18.2", "1.16.5"]
+            .map(String::from)
+            .to_vec();
+        self.versions_requested = true;
+        self.browse.total = 19_380;
+        self.browse.page_total = 19_380;
+        self.browse.kind = Kind::Mod;
+        self.browse.results_kind = Kind::Mod;
         self.browse.searched = true;
         self.browse.text = "storage".into();
     }
@@ -2215,24 +2957,24 @@ impl App {
         egui::Panel::left("nav")
             .exact_size(68.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(t::CHROME))
+            .frame(egui::Frame::new().fill(t::CHROME()))
             .show(ui, |ui| self.ui_nav(ui));
         egui::Panel::top("topbar")
             .exact_size(52.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(t::CHROME).inner_margin(Margin { left: 28, right: 20, top: 0, bottom: 0 }))
+            .frame(egui::Frame::new().fill(t::CHROME()).inner_margin(Margin { left: 28, right: 20, top: 0, bottom: 0 }))
             .show(ui, |ui| self.ui_topbar(ui));
         let sheet = egui::Frame::new()
-            .fill(t::PAGE)
+            .fill(t::PAGE())
             .corner_radius(CornerRadius { nw: 16, ne: 0, sw: 0, se: 0 })
-            .stroke(Stroke::new(1.0, t::DIVIDER));
+            .stroke(Stroke::new(1.0, t::DIVIDER()));
         egui::CentralPanel::default().frame(sheet).show(ui, |ui| match self.view {
             View::Home => self.ui_home(ui),
             View::Library => self.ui_library(ui),
             View::Instance => self.ui_instance(ui),
             View::Browse => self.ui_browse(ui),
-            View::Settings => self.ui_settings(ui),
         });
+        self.ui_settings(&ctx);
         self.ui_cf_import(&ctx);
         self.ui_new_instance(&ctx);
     }
@@ -2244,4 +2986,559 @@ fn place(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui) ->
     let mut child =
         ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     add(&mut child)
+}
+
+/// One search result in Modrinth's list style. Returns true when Install was clicked.
+fn result_card(
+    ui: &mut egui::Ui,
+    h: &Hit,
+    icon: Option<&egui::TextureHandle>,
+    installed: bool,
+    busy: bool,
+    w: f32,
+) -> bool {
+    let mut install = false;
+    t::card(ui, |ui| {
+        ui.set_width(w - 32.0);
+        ui.horizontal_top(|ui| {
+            t::tile(ui, 88.0, &h.title, icon);
+            ui.add_space(6.0);
+            let right_w = 190.0;
+            let text_w = (ui.available_width() - right_w).max(140.0);
+            ui.vertical(|ui| {
+                ui.set_width(text_w);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let title = egui::Label::new(t::bold(&h.title, 18.0)).truncate().sense(egui::Sense::click());
+                    if ui.add(title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        let _ = open::that(&h.page_url);
+                    }
+                    let by = egui::Label::new(RichText::new(format!("by {}", h.author)).color(t::SECONDARY()))
+                        .sense(egui::Sense::click());
+                    let r = ui.add(by).on_hover_text("Open the project page");
+                    let ext = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover()).0;
+                    t::glyph(ui, ext, Glyph::External, t::SECONDARY());
+                    if r.clicked() {
+                        let _ = open::that(&h.page_url);
+                    }
+                });
+                summary(ui, &h.summary, 2);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for c in h.categories.iter().take(3) {
+                        t::chip(ui, pretty(c));
+                    }
+                    if h.categories.len() > 3 {
+                        t::chip(ui, format!("+{}", h.categories.len() - 3));
+                    }
+                    if h.source == Source::CurseForge {
+                        t::badge(ui, "CurseForge", t::CF_COLOR(), t::CF_BG());
+                    }
+                });
+            });
+            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if installed {
+                    t::glyph_button(ui, Glyph::Check, "Installed", true, false);
+                } else if t::glyph_button(ui, Glyph::Plus, "Install", true, !busy).clicked() {
+                    install = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if h.follows > 0 {
+                            ui.label(RichText::new(group_digits(h.follows)).color(t::TEXT()));
+                            t::inline_glyph(ui, Glyph::Heart, 15.0, t::SECONDARY());
+                            ui.add_space(8.0);
+                        }
+                        ui.label(RichText::new(t::human(h.downloads)).color(t::TEXT()));
+                        t::inline_glyph(ui, Glyph::Download, 15.0, t::SECONDARY());
+                    });
+                });
+                if let Some(when) = ago(&h.updated) {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(RichText::new(when).color(t::TEXT()));
+                            t::inline_glyph(ui, Glyph::Clock, 15.0, t::SECONDARY());
+                        });
+                    })
+                    .response
+                    .on_hover_text("Last updated");
+                }
+            });
+        });
+    });
+    install
+}
+
+/// "1 2 … 969 >" page buttons (right-to-left layout). Returns the page clicked.
+fn pagination(ui: &mut egui::Ui, page: u32, pages: u32) -> Option<u32> {
+    if pages <= 1 {
+        return None;
+    }
+    let mut out = None;
+    let mut items: Vec<Option<u32>> = Vec::new();
+    fn push(items: &mut Vec<Option<u32>>, p: u32) {
+        if !items.contains(&Some(p)) {
+            items.push(Some(p));
+        }
+    }
+    push(&mut items, 0);
+    if page > 2 {
+        items.push(None);
+    }
+    for p in page.saturating_sub(1)..=(page + 1).min(pages - 1) {
+        push(&mut items, p);
+    }
+    if page + 3 < pages {
+        items.push(None);
+    }
+    push(&mut items, pages - 1);
+    ui.spacing_mut().item_spacing.x = 4.0;
+    // Right-to-left: next arrow first.
+    let arrow = |ui: &mut egui::Ui, g: Glyph, enabled: bool| {
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), egui::Sense::click());
+        if enabled && resp.hovered() {
+            ui.painter().circle_filled(r.center(), 16.0, t::BUTTON());
+        }
+        t::glyph(ui, r.shrink(8.0), g, if enabled { t::HEADING() } else { t::FAINT() });
+        enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    };
+    if arrow(ui, Glyph::ChevronRight, page + 1 < pages) {
+        out = Some(page + 1);
+    }
+    for it in items.iter().rev() {
+        match it {
+            Some(p) => {
+                let sel = *p == page;
+                let galley_text = (p + 1).to_string();
+                let w = (galley_text.len() as f32 * 9.0 + 16.0).max(32.0);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), egui::Sense::click());
+                let fill = if sel {
+                    t::BRAND_BG()
+                } else if resp.hovered() {
+                    t::BUTTON()
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(255), fill);
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    galley_text,
+                    t::bold_font(14.0),
+                    if sel { t::BRAND() } else { t::HEADING() },
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
+                    out = Some(*p);
+                }
+            }
+            None => {
+                ui.label(RichText::new("…").color(t::SECONDARY()));
+            }
+        }
+    }
+    if arrow(ui, Glyph::ChevronLeft, page > 0) {
+        out = Some(page - 1);
+    }
+    out
+}
+
+/// Collapsible sidebar section with a bold header and chevron.
+fn filter_section(
+    ui: &mut egui::Ui,
+    collapsed: &mut HashSet<&'static str>,
+    title: &'static str,
+    add: impl FnOnce(&mut egui::Ui) -> bool,
+) -> bool {
+    let closed = collapsed.contains(title);
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        t::bold_font(15.0),
+        t::HEADING(),
+    );
+    let g = if closed { Glyph::ChevronDown } else { Glyph::ChevronUp };
+    t::glyph(
+        ui,
+        egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(16.0)),
+        g,
+        t::TEXT(),
+    );
+    if resp.clicked() {
+        if closed {
+            collapsed.remove(title);
+        } else {
+            collapsed.insert(title);
+        }
+    }
+    let mut changed = false;
+    if !closed {
+        egui::Frame::new().inner_margin(Margin { left: 6, right: 6, top: 0, bottom: 8 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            changed = add(ui);
+        });
+    }
+    let y = ui.cursor().top();
+    ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, t::DIVIDER()));
+    changed
+}
+
+/// A checkable filter row with an optional icon. Returns true when clicked.
+fn filter_option(ui: &mut egui::Ui, label: &str, on: bool, icon: Option<&egui::TextureHandle>) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() || on {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), if on { t::BRAND_BG() } else { t::BUTTON() });
+    }
+    let color = if on { t::BRAND() } else { t::TEXT() };
+    let mut x = rect.left() + 8.0;
+    if let Some(tex) = icon {
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), Vec2::splat(16.0));
+        egui::Image::new(tex).tint(if on { t::BRAND() } else { Color32::WHITE }).paint_at(ui, r);
+        x += 24.0;
+    }
+    ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, t::bold_font(14.0), color);
+    if on {
+        t::glyph(
+            ui,
+            egui::Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(14.0)),
+            Glyph::Check,
+            t::BRAND(),
+        );
+    }
+    resp.clicked()
+}
+
+/// "kitchen-sink" -> "Kitchen Sink"
+fn pretty(name: &str) -> String {
+    name.split('-')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().chain(c).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// "2026-12-15T16:17:32Z" -> "Yesterday", "3 weeks ago", "Last year"...
+fn ago(rfc3339: &str) -> Option<String> {
+    let date = rfc3339.get(..10)?;
+    let mut it = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64 / 86_400;
+    let days = (now - days_from_civil(y, m, d)).max(0);
+    Some(match days {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => format!("{days} days ago"),
+        7..=13 => "Last week".into(),
+        14..=29 => format!("{} weeks ago", days / 7),
+        30..=59 => "Last month".into(),
+        60..=364 => format!("{} months ago", days / 30),
+        365..=729 => "Last year".into(),
+        _ => format!("{} years ago", days / 365),
+    })
+}
+
+/// Modrinth's category names, for when its tag list can't be fetched.
+fn fallback_categories(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Mod => &[
+            "adventure",
+            "cursed",
+            "decoration",
+            "economy",
+            "equipment",
+            "food",
+            "game-mechanics",
+            "library",
+            "magic",
+            "management",
+            "minigame",
+            "mobs",
+            "optimization",
+            "social",
+            "storage",
+            "technology",
+            "transportation",
+            "utility",
+            "worldgen",
+        ],
+        Kind::Modpack => &[
+            "adventure",
+            "challenging",
+            "combat",
+            "kitchen-sink",
+            "lightweight",
+            "magic",
+            "multiplayer",
+            "optimization",
+            "quests",
+            "technology",
+        ],
+        Kind::ResourcePack => &[
+            "combat",
+            "cursed",
+            "decoration",
+            "modded",
+            "realistic",
+            "simplistic",
+            "themed",
+            "tweaks",
+            "utility",
+            "vanilla-like",
+        ],
+        Kind::Shader => &["cartoon", "cursed", "fantasy", "realistic", "semi-realistic", "vanilla-like"],
+        Kind::DataPack => &[
+            "adventure",
+            "cursed",
+            "decoration",
+            "economy",
+            "equipment",
+            "food",
+            "game-mechanics",
+            "library",
+            "magic",
+            "management",
+            "minigame",
+            "mobs",
+            "optimization",
+            "social",
+            "storage",
+            "technology",
+            "transportation",
+            "utility",
+            "worldgen",
+        ],
+    }
+}
+
+enum CardClick {
+    None,
+    Open,
+    Play,
+}
+
+fn lib_sort_label(s: LibSort) -> &'static str {
+    match s {
+        LibSort::Name => "Name",
+        LibSort::LastPlayed => "Last played",
+        LibSort::PlayTime => "Play time",
+        LibSort::GameVersion => "Game version",
+    }
+}
+
+fn lib_group_label(g: LibGroup) -> &'static str {
+    match g {
+        LibGroup::None => "None",
+        LibGroup::Loader => "Loader",
+        LibGroup::GameVersion => "Game version",
+        LibGroup::Source => "Source",
+    }
+}
+
+fn lib_group_key(inst: &Instance, g: LibGroup) -> String {
+    match g {
+        LibGroup::None => String::new(),
+        LibGroup::Loader => inst.meta.loader.kind.label().to_string(),
+        LibGroup::GameVersion => inst.meta.minecraft_version.clone(),
+        LibGroup::Source => match inst.meta.origin {
+            Origin::Created => "Created in UniLoader",
+            Origin::CurseForgeInstance { .. } | Origin::CurseForgePack { .. } => "CurseForge",
+            Origin::ModrinthPack { .. } => "Modrinth",
+        }
+        .to_string(),
+    }
+}
+
+/// "1.21.1" -> [1, 21, 1] so versions sort by number.
+fn version_key(v: &str) -> Vec<u32> {
+    v.split(|c: char| !c.is_ascii_digit()).filter_map(|p| p.parse().ok()).collect()
+}
+
+fn play_time_text(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    match (h, m) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+const SETTINGS_TABS: [(SettingsTab, Glyph, &str); 8] = [
+    (SettingsTab::Appearance, Glyph::Brush, "Appearance"),
+    (SettingsTab::Account, Glyph::User, "Account"),
+    (SettingsTab::CurseForge, Glyph::Key, "CurseForge"),
+    (SettingsTab::Privacy, Glyph::Shield, "Privacy"),
+    (SettingsTab::Java, Glyph::Cup, "Java installations"),
+    (SettingsTab::Defaults, Glyph::Sliders, "Default instance options"),
+    (SettingsTab::Resources, Glyph::Gauge, "Resource management"),
+    (SettingsTab::Import, Glyph::Box, "Import"),
+];
+
+fn settings_tab_button(ui: &mut egui::Ui, g: Glyph, label: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(222.0, 40.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if selected {
+        t::BRAND_BG()
+    } else if resp.hovered() {
+        t::BUTTON()
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+    let fg = if selected { t::BRAND() } else { t::TEXT() };
+    t::glyph(
+        ui,
+        egui::Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - 9.0), Vec2::splat(18.0)),
+        g,
+        fg,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 40.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        t::bold_font(14.0),
+        fg,
+    );
+    resp
+}
+
+/// A small picture of the app in `theme`, like Modrinth's theme picker.
+fn theme_card(ui: &mut egui::Ui, theme: Theme, name: &str, selected: bool) -> egui::Response {
+    let p = t::palette_for(theme);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(168.0, 150.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let border = if selected {
+        t::BRAND()
+    } else if resp.hovered() {
+        t::BUTTON_HOVER()
+    } else {
+        t::DIVIDER()
+    };
+    ui.painter().rect(rect, CornerRadius::same(14), t::PAGE(), Stroke::new(2.0, border), egui::StrokeKind::Inside);
+    let pv = egui::Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(rect.width() - 20.0, 96.0));
+    let painter = ui.painter();
+    painter.rect_filled(pv, CornerRadius::same(10), p.chrome);
+    let sheet = egui::Rect::from_min_max(pv.min + Vec2::new(22.0, 14.0), pv.max);
+    painter.rect_filled(sheet, CornerRadius { nw: 8, ne: 0, sw: 0, se: 10 }, p.page);
+    for i in 0..3 {
+        painter.circle_filled(
+            egui::pos2(pv.left() + 11.0, pv.top() + 22.0 + i as f32 * 16.0),
+            4.0,
+            if i == 0 { p.brand } else { p.button },
+        );
+    }
+    let card = egui::Rect::from_min_size(sheet.min + Vec2::new(10.0, 10.0), Vec2::new(sheet.width() - 20.0, 30.0));
+    painter.rect_filled(card, CornerRadius::same(6), p.raised);
+    painter.rect_filled(
+        egui::Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::splat(18.0)),
+        CornerRadius::same(4),
+        p.button,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(card.min + Vec2::new(30.0, 8.0), Vec2::new(50.0, 6.0)),
+        CornerRadius::same(3),
+        p.heading,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(card.min + Vec2::new(30.0, 18.0), Vec2::new(36.0, 5.0)),
+        CornerRadius::same(3),
+        p.secondary,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(sheet.min + Vec2::new(10.0, 48.0), Vec2::new(44.0, 14.0)),
+        CornerRadius::same(5),
+        p.brand,
+    );
+    // Radio and name.
+    let c = egui::pos2(rect.left() + 22.0, rect.bottom() - 22.0);
+    painter.circle_stroke(c, 7.0, Stroke::new(2.0, if selected { t::BRAND() } else { t::SECONDARY() }));
+    if selected {
+        painter.circle_filled(c, 3.5, t::BRAND());
+    }
+    painter.text(egui::pos2(c.x + 16.0, c.y), egui::Align2::LEFT_CENTER, name, t::bold_font(14.0), t::HEADING());
+    resp
+}
+
+fn settings_privacy(ui: &mut egui::Ui) {
+    ui.label(t::bold("Privacy", 16.0));
+    ui.add_space(8.0);
+    for line in [
+        "UniLoader has no ads, no telemetry and no analytics. Nothing is collected or sent about you.",
+        "It only talks to Modrinth, CurseForge (with your own key), Mojang and Microsoft, to search, download and sign in.",
+        "Your Microsoft sign-in is stored on this PC only.",
+    ] {
+        ui.horizontal_top(|ui| {
+            t::inline_glyph(ui, Glyph::Check, 16.0, t::BRAND());
+            ui.label(RichText::new(line).color(t::TEXT()));
+        });
+        ui.add_space(6.0);
+    }
+}
+
+fn os_label() -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        o => o,
+    };
+    format!("{os} · {}", std::env::consts::ARCH)
+}
+
+fn human_bytes(n: u64) -> String {
+    let n = n as f64;
+    if n >= 1e9 {
+        format!("{:.1} GB", n / 1e9)
+    } else if n >= 1e6 {
+        format!("{:.0} MB", n / 1e6)
+    } else {
+        format!("{:.0} KB", n / 1e3)
+    }
+}
+
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(ft) if ft.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
 }

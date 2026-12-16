@@ -13,6 +13,7 @@ pub enum ProjectType {
     Mod,
     Modpack,
     ResourcePack,
+    DataPack,
     Shader,
 }
 
@@ -22,6 +23,7 @@ impl ProjectType {
             Self::Mod => "mod",
             Self::Modpack => "modpack",
             Self::ResourcePack => "resourcepack",
+            Self::DataPack => "datapack",
             Self::Shader => "shader",
         }
     }
@@ -42,6 +44,12 @@ pub struct SearchHit {
     pub icon_url: Option<String>,
     #[serde(default)]
     pub project_type: String,
+    #[serde(default)]
+    pub display_categories: Vec<String>,
+    #[serde(default)]
+    pub follows: u64,
+    #[serde(default)]
+    pub date_modified: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +112,13 @@ pub struct SearchQuery {
     pub loader: Option<LoaderKind>,
     pub offset: u32,
     pub limit: u32,
+    /// relevance, downloads, follows, newest or updated.
+    pub index: &'static str,
+    /// Every category must match.
+    pub categories: Vec<String>,
+    pub client_side: bool,
+    pub server_side: bool,
+    pub open_source: bool,
 }
 
 pub struct Modrinth;
@@ -120,11 +135,28 @@ impl Modrinth {
         if let Some(l) = q.loader.and_then(LoaderKind::modrinth_name) {
             facets.push(vec![format!("categories:{l}")]);
         }
+        for c in &q.categories {
+            facets.push(vec![format!("categories:{c}")]);
+        }
+        if q.client_side {
+            facets.push(vec!["client_side:required".into(), "client_side:optional".into()]);
+        }
+        if q.server_side {
+            facets.push(vec!["server_side:required".into(), "server_side:optional".into()]);
+        }
+        if q.open_source {
+            facets.push(vec!["open_source:true".into()]);
+        }
+        let index = match q.index {
+            "" if q.text.is_empty() => "downloads",
+            "" => "relevance",
+            i => i,
+        };
         let mut params = vec![
             ("query", q.text.clone()),
             ("offset", q.offset.to_string()),
             ("limit", q.limit.clamp(1, 100).to_string()),
-            ("index", if q.text.is_empty() { "downloads" } else { "relevance" }.to_string()),
+            ("index", index.to_string()),
         ];
         if !facets.is_empty() {
             params.push(("facets", serde_json::to_string(&facets).expect("json")));
@@ -213,5 +245,22 @@ impl Modrinth {
         }
         let ids = serde_json::to_string(ids).expect("json");
         Ok(check(client().get(format!("{BASE}/projects")).query(&[("ids", ids)]).send()?)?.json()?)
+    }
+}
+
+/// A category tag, e.g. "optimization" for mods, with its SVG icon.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CategoryTag {
+    pub name: String,
+    pub project_type: String,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub icon: String,
+}
+
+impl Modrinth {
+    pub fn categories() -> Result<Vec<CategoryTag>> {
+        Ok(check(client().get(format!("{BASE}/tag/category")).send()?)?.json()?)
     }
 }

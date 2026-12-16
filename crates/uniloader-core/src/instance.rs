@@ -80,6 +80,9 @@ pub struct InstanceMeta {
     /// Unix seconds of the last launch from UniLoader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played: Option<u64>,
+    /// Total seconds played through UniLoader (plus any imported time).
+    #[serde(default)]
+    pub play_time_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +109,7 @@ impl Instance {
                 java_path: None,
                 icon_url: None,
                 last_played: None,
+                play_time_secs: 0,
             },
         };
         inst.save()?;
@@ -206,8 +210,60 @@ pub struct Library {
     pub msa_client_id: Option<String>,
     #[serde(default)]
     pub default_memory_mb: Option<u32>,
+    #[serde(default)]
+    pub prefs: Prefs,
     #[serde(skip)]
     path: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    Oled,
+}
+
+/// App settings that aren't tied to one instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: Theme,
+    /// "home" or "library".
+    pub default_page: String,
+    pub minimize_on_launch: bool,
+    pub show_play_time: bool,
+    /// Java to use per major version (8, 17, 21, 25...), instead of the
+    /// runtime UniLoader downloads from Mojang.
+    pub java_paths: std::collections::BTreeMap<u32, PathBuf>,
+    pub max_concurrent_downloads: u32,
+    /// Default game window size; None leaves it to Minecraft.
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub fullscreen: bool,
+    /// JVM arguments added to every instance that doesn't set its own.
+    pub default_java_args: String,
+    /// Reuse libraries, assets and Java already downloaded by other launchers.
+    pub reuse_other_launchers: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Dark,
+            default_page: "home".into(),
+            minimize_on_launch: false,
+            show_play_time: true,
+            java_paths: Default::default(),
+            max_concurrent_downloads: 10,
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
+            default_java_args: String::new(),
+            reuse_other_launchers: true,
+        }
+    }
 }
 
 impl Library {

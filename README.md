@@ -9,13 +9,25 @@ premium tier, no accounts, no tracking. One small native executable.
   instance folders made by the CurseForge app *in place*. It only adds a
   `uniloader.json` next to `minecraftinstance.json`; nothing is moved or
   deleted, and the CurseForge app keeps working with the same folders.
-- **One catalogue, two sources.** Search CurseForge and Modrinth together,
-  filtered to the selected instance's Minecraft version and loader.
+- **Keeps your Modrinth App instances too.** Settings → Import (or Library →
+  Import → Modrinth App instances) reads the Modrinth App's instance list
+  (`%APPDATA%\ModrinthApp\app.db`, read-only, from a temporary copy) and adopts
+  those folders in place, with their icon, memory setting and play time. Your
+  Modrinth sign-in is never read.
+- **One catalogue, two sources.** Browse modpacks, mods, resource packs, data
+  packs and shaders from CurseForge and Modrinth together, with sorting
+  (relevance, downloads, followers, newest, updated), paging, and filters for
+  category, environment, game version, loader and open-source license.
 - **Install and update** mods (with required dependencies) from either source.
 - **Modpacks:** install from either catalogue, import CurseForge `.zip` and
   Modrinth `.mrpack` files, and export any instance as a CurseForge-format zip
   that the CurseForge app can import.
 - **Identify unknown jars** by hash/fingerprint so hand-added mods can be updated.
+- **Settings like the Modrinth App's:** Dark, Light and OLED themes; Java
+  installations per major version (install from Mojang, detect what's already
+  on the PC, or browse); default memory, Java arguments and window size;
+  download limits; and reuse of libraries and assets that the Modrinth App or
+  the Minecraft Launcher already downloaded.
 
 ## CurseForge API key
 
