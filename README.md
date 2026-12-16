@@ -23,6 +23,9 @@ premium tier, no accounts, no tracking. One small native executable.
   Modrinth `.mrpack` files, and export any instance as a CurseForge-format zip
   that the CurseForge app can import.
 - **Identify unknown jars** by hash/fingerprint so hand-added mods can be updated.
+- **Make it yours:** pick any accent color (color wheel, presets or hex) and an
+  optional background tint, and put a picture, GIF or MP4 (H.264) video behind
+  the app with adjustable opacity and blur.
 - **Settings like the Modrinth App's:** Dark, Light and OLED themes; Java
   installations per major version (install from Mojang, detect what's already
   on the PC, or browse); default memory, Java arguments and window size;
@@ -73,6 +76,9 @@ push (see the `build` workflow artifacts).
 - `crates/uniloader-app`: the egui desktop app.
 
 ## Credits
+
+- Video backgrounds are decoded with [OpenH264](https://github.com/cisco/openh264)
+  (BSD-2-Clause, built from source) via the `openh264` and `mp4` crates.
 
 The interface follows the layout and colors of the open-source Modrinth app. UniLoader is not affiliated with Modrinth or CurseForge.
 The Inter typeface (`crates/uniloader-app/assets/fonts`) is © The Inter Project Authors, under the SIL Open Font License 1.1 (see `OFL.txt` there).

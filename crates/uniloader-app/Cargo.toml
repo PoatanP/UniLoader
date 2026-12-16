@@ -25,5 +25,7 @@ egui = { version = "0.38", default-features = false, features = ["default_fonts"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "persistence"], optional = true }
 rfd = { version = "0.18", optional = true }
 open = "5"
+openh264 = "0.9"
+mp4 = "0.14"
 resvg = { version = "0.45", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

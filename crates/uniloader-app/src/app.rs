@@ -55,6 +55,12 @@ enum LibGroup {
 }
 
 #[derive(PartialEq, Clone, Copy)]
+enum ColorTarget {
+    Accent,
+    Tint,
+}
+
+#[derive(PartialEq, Clone, Copy)]
 enum SettingsTab {
     Appearance,
     Account,
@@ -162,6 +168,10 @@ pub struct App {
     java_edit: BTreeMap<u32, String>,
     mr_profiles: Option<Vec<(AppProfile, bool)>>,
     sizes: Option<(u64, u64)>,
+    background: Option<crate::background::Background>,
+    wheel_tex: Option<egui::TextureHandle>,
+    color_target: ColorTarget,
+    blur_edit: Option<f32>,
 }
 
 impl App {
@@ -172,6 +182,7 @@ impl App {
             Library::default()
         });
         t::apply(ctx, library.prefs.theme);
+        t::set_colors(ctx, library.prefs.accent, library.prefs.tint);
         let settings_key = library.curseforge_api_key.clone().unwrap_or_default();
         let settings_client_id = library.msa_client_id.clone().unwrap_or_default();
         let settings_memory = library.default_memory_mb.unwrap_or(4096);
@@ -238,6 +249,10 @@ impl App {
             java_edit: BTreeMap::new(),
             mr_profiles: None,
             sizes: None,
+            background: None,
+            wheel_tex: None,
+            color_target: ColorTarget::Accent,
+            blur_edit: None,
         };
         if app.library.prefs.default_page == "library" {
             app.view = View::Library;
@@ -2231,7 +2246,11 @@ impl App {
                 }
             }
         });
-        ui.add_space(22.0);
+        ui.add_space(26.0);
+        self.settings_colors(ui);
+        ui.add_space(26.0);
+        self.settings_background(ui);
+        ui.add_space(26.0);
         let mut changed = false;
         t::setting_row(ui, "Minimize launcher", "Minimize UniLoader when a Minecraft process starts.", |ui| {
             changed |= t::toggle(ui, &mut self.library.prefs.minimize_on_launch).changed();
@@ -2253,6 +2272,143 @@ impl App {
             });
         });
         if changed {
+            self.save_prefs();
+        }
+    }
+
+    fn settings_colors(&mut self, ui: &mut egui::Ui) {
+        ui.label(t::bold("Colors", 16.0));
+        ui.label(
+            RichText::new(
+                "Pick the accent color (the green by default) and an optional tint for the app's backgrounds.",
+            )
+            .color(t::SECONDARY()),
+        );
+        ui.add_space(10.0);
+        t::segmented(
+            ui,
+            &mut self.color_target,
+            &[(ColorTarget::Accent, "Accent color"), (ColorTarget::Tint, "Background tint")],
+        );
+        ui.add_space(12.0);
+        let prefs = &self.library.prefs;
+        let current = match self.color_target {
+            ColorTarget::Accent => prefs.accent,
+            ColorTarget::Tint => prefs.tint,
+        };
+        let default_rgb = match self.color_target {
+            ColorTarget::Accent => [0x1B, 0xD9, 0x6A],
+            ColorTarget::Tint => [0x4F, 0x9C, 0xFF],
+        };
+        let mut rgb = current.unwrap_or(default_rgb);
+        let mut set: Option<Option<[u8; 3]>> = None;
+        let mut save = false;
+        ui.horizontal_top(|ui| {
+            let (changed, released) = t::color_wheel(ui, &mut self.wheel_tex, &mut rgb, 180.0);
+            if changed {
+                set = Some(Some(rgb));
+            }
+            save |= released;
+            ui.add_space(24.0);
+            ui.vertical(|ui| {
+                ui.label(t::bold("Presets", 14.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(340.0);
+                    for hex in
+                        [0x1BD96A, 0x4F9CFF, 0x8B5CF6, 0xFF5DA2, 0xFF496E, 0xFFA347, 0xF5D547, 0x2CD4D9, 0xFFFFFF]
+                    {
+                        let c = [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
+                        if t::swatch(ui, Color32::from_rgb(c[0], c[1], c[2]), current == Some(c)).clicked() {
+                            set = Some(Some(c));
+                            save = true;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(t::bold("Hex", 14.0));
+                let mut hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                let r =
+                    ui.add(egui::TextEdit::singleline(&mut hex).desired_width(110.0).margin(Margin::symmetric(10, 8)));
+                if r.changed() {
+                    if let Some(c) = parse_hex(&hex) {
+                        set = Some(Some(c));
+                        save = true;
+                    }
+                }
+                ui.add_space(8.0);
+                let label = match self.color_target {
+                    ColorTarget::Accent => "Reset to green",
+                    ColorTarget::Tint => "Remove tint",
+                };
+                if t::secondary(ui, label, current.is_some()).clicked() {
+                    set = Some(None);
+                    save = true;
+                }
+            });
+        });
+        if let Some(v) = set {
+            match self.color_target {
+                ColorTarget::Accent => self.library.prefs.accent = v,
+                ColorTarget::Tint => self.library.prefs.tint = v,
+            }
+            t::set_colors(ui.ctx(), self.library.prefs.accent, self.library.prefs.tint);
+        }
+        if save {
+            self.save_prefs();
+        }
+    }
+
+    fn settings_background(&mut self, ui: &mut egui::Ui) {
+        ui.label(t::bold("Custom background", 16.0));
+        ui.label(RichText::new("Show a picture, GIF or MP4 video behind UniLoader.").color(t::SECONDARY()));
+        ui.add_space(10.0);
+        let mut save = false;
+        ui.horizontal(|ui| {
+            if t::glyph_button(ui, Glyph::Folder, "Choose file…", false, true).clicked() {
+                if let Some(p) = crate::dialogs::pick_background() {
+                    self.library.prefs.background = Some(p);
+                    save = true;
+                }
+            }
+            if self.library.prefs.background.is_some() && t::secondary(ui, "Remove", true).clicked() {
+                self.library.prefs.background = None;
+                save = true;
+            }
+            let name = self
+                .library
+                .prefs
+                .background
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "None".into());
+            ui.label(RichText::new(name).color(t::TEXT()));
+        });
+        ui.add_space(12.0);
+        let on = self.library.prefs.background.is_some();
+        ui.add_enabled_ui(on, |ui| {
+            t::setting_row(ui, "Opacity", "How strongly the background shows through.", |ui| {
+                let mut pct = (self.library.prefs.background_opacity * 100.0).round();
+                let r = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").step_by(1.0));
+                if r.changed() {
+                    self.library.prefs.background_opacity = pct / 100.0;
+                }
+                save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            });
+            t::setting_row(ui, "Blur", "Soften the background so text stays easy to read.", |ui| {
+                // Blurring is redone on release, not on every slider step.
+                let mut v = self.blur_edit.unwrap_or(self.library.prefs.background_blur);
+                let r = ui.add(egui::Slider::new(&mut v, 0.0..=40.0).suffix(" px").step_by(1.0));
+                if r.dragged() {
+                    self.blur_edit = Some(v);
+                } else if r.drag_stopped() || r.changed() {
+                    self.blur_edit = None;
+                    self.library.prefs.background_blur = v;
+                    save = true;
+                }
+            });
+        });
+        if save {
             self.save_prefs();
         }
     }
@@ -2979,6 +3135,45 @@ impl App {
         self.browse.text = "storage".into();
     }
 
+    /// Paint the custom background (if any) on the bottom layer. Returns
+    /// true when one is showing.
+    fn paint_background(&mut self, ctx: &egui::Context) -> bool {
+        use crate::background::{cover_uv, Background};
+        let p = &self.library.prefs;
+        let Some(path) = p.background.clone() else {
+            self.background = None;
+            return false;
+        };
+        let (blur, opacity) = (p.background_blur, p.background_opacity);
+        match &mut self.background {
+            Some(b) if b.is(&path, blur) => {}
+            Some(b) => b.retarget(ctx, &path, blur),
+            None => self.background = Some(Background::start(ctx, &path, blur)),
+        }
+        let b = self.background.as_mut().expect("set above");
+        let err = b.error.take();
+        let tex = b.texture(ctx).map(|t| (t.id(), t.resolution_vec2()));
+        if let Some(e) = err {
+            self.error(e);
+        }
+        let Some((id, size)) = tex else { return false };
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        painter.rect_filled(rect, 0.0, t::CHROME());
+        painter.image(id, rect, cover_uv(size, rect), Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+        true
+    }
+
+    /// Headless design review only: custom colors and background.
+    #[doc(hidden)]
+    pub fn demo_style(&mut self, accent: Option<[u8; 3]>, background: Option<PathBuf>, blur: f32) {
+        self.library.prefs.accent = accent;
+        self.library.prefs.background = background;
+        self.library.prefs.background_blur = blur;
+        self.library.prefs.background_opacity = 0.8;
+        t::set_colors(&self.ctx, accent, None);
+    }
+
     /// Draw one frame.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -2991,18 +3186,28 @@ impl App {
             self.maybe_fetch_metadata(&ctx, idx);
         }
 
+        // Custom background behind everything; panels turn see-through over it.
+        let has_bg = self.paint_background(&ctx);
+        let see = |c: Color32, a: f32| {
+            if has_bg {
+                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0) as u8)
+            } else {
+                c
+            }
+        };
+        let (chrome, page) = (see(t::CHROME(), 0.72), see(t::PAGE(), 0.5));
         egui::Panel::left("nav")
             .exact_size(68.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(t::CHROME()))
+            .frame(egui::Frame::new().fill(chrome))
             .show(ui, |ui| self.ui_nav(ui));
         egui::Panel::top("topbar")
             .exact_size(52.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(t::CHROME()).inner_margin(Margin { left: 28, right: 20, top: 0, bottom: 0 }))
+            .frame(egui::Frame::new().fill(chrome).inner_margin(Margin { left: 28, right: 20, top: 0, bottom: 0 }))
             .show(ui, |ui| self.ui_topbar(ui));
         let sheet = egui::Frame::new()
-            .fill(t::PAGE())
+            .fill(page)
             .corner_radius(CornerRadius { nw: 16, ne: 0, sw: 0, se: 0 })
             .stroke(Stroke::new(1.0, t::DIVIDER()));
         egui::CentralPanel::default().frame(sheet).show(ui, |ui| match self.view {
@@ -3497,7 +3702,7 @@ fn theme_card(ui: &mut egui::Ui, theme: Theme, name: &str, selected: bool) -> eg
         painter.circle_filled(
             egui::pos2(pv.left() + 11.0, pv.top() + 22.0 + i as f32 * 16.0),
             4.0,
-            if i == 0 { p.brand } else { p.button },
+            if i == 0 { t::accent_or(p.brand) } else { p.button },
         );
     }
     let card = egui::Rect::from_min_size(sheet.min + Vec2::new(10.0, 10.0), Vec2::new(sheet.width() - 20.0, 30.0));
@@ -3520,7 +3725,7 @@ fn theme_card(ui: &mut egui::Ui, theme: Theme, name: &str, selected: bool) -> eg
     painter.rect_filled(
         egui::Rect::from_min_size(sheet.min + Vec2::new(10.0, 48.0), Vec2::new(44.0, 14.0)),
         CornerRadius::same(5),
-        p.brand,
+        t::accent_or(p.brand),
     );
     // Radio and name.
     let c = egui::pos2(rect.left() + 22.0, rect.bottom() - 22.0);
@@ -3583,4 +3788,14 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 /// A pasted API key without surrounding spaces, quotes or line breaks.
 fn clean_key(k: &str) -> String {
     k.trim().trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_string()
+}
+
+/// "#1BD96A" or "1bd96a" -> [r, g, b].
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }

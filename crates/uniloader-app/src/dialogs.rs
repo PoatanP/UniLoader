@@ -44,3 +44,21 @@ pub fn pick_java() -> Option<PathBuf> {
 pub fn pick_java() -> Option<PathBuf> {
     None
 }
+
+#[cfg(feature = "native")]
+pub fn pick_background() -> Option<PathBuf> {
+    use crate::background::{ANIM_EXTS, IMAGE_EXTS, VIDEO_EXTS};
+    let all: Vec<&str> = IMAGE_EXTS.iter().chain(ANIM_EXTS).chain(VIDEO_EXTS).copied().collect();
+    rfd::FileDialog::new()
+        .set_title("Choose a background")
+        .add_filter("Pictures, GIFs and videos", &all)
+        .add_filter("Pictures", IMAGE_EXTS)
+        .add_filter("GIFs", ANIM_EXTS)
+        .add_filter("Videos (MP4, H.264)", VIDEO_EXTS)
+        .pick_file()
+}
+
+#[cfg(not(feature = "native"))]
+pub fn pick_background() -> Option<PathBuf> {
+    None
+}

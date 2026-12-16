@@ -39,13 +39,19 @@ fn main() {
         "library@light",
         "browse@light",
         "home@oled",
+        "library@bg",
+        "settings@bg",
     ] {
         let ctx = egui::Context::default();
         let mut app = uniloader_ui::app::App::new(&ctx);
-        app.demo(view, sample_hits());
+        app.demo(view.trim_end_matches("@bg"), sample_hits());
+        if view.ends_with("@bg") {
+            app.demo_style(Some([0x8B, 0x5C, 0xF6]), Some(make_backdrop()), 12.0);
+        }
         let mut textures: HashMap<TextureId, Tex> = HashMap::new();
         let mut prims = Vec::new();
-        for frame in 0..6 {
+        let frames = if view.ends_with("@bg") { 40 } else { 6 };
+        for frame in 0..frames {
             // Give the icon loader threads time to finish.
             std::thread::sleep(std::time::Duration::from_millis(250));
             let input = egui::RawInput {
@@ -322,4 +328,23 @@ fn make_icon(name: &str) -> String {
     let path = dir.join(format!("{h:08x}.png"));
     img.save(&path).unwrap();
     path.to_string_lossy().into_owned()
+}
+
+/// A sample "photo" for the custom background: sky, hills and a sun.
+fn make_backdrop() -> std::path::PathBuf {
+    let path = std::env::temp_dir().join("uniloader-shots").join("backdrop.png");
+    let img = image::RgbImage::from_fn(1600, 900, |x, y| {
+        let (fx, fy) = (x as f32 / 1600.0, y as f32 / 900.0);
+        let hill = 0.62 + 0.08 * (fx * 7.0).sin() + 0.04 * (fx * 17.0).cos();
+        let sun = ((fx - 0.72).powi(2) + (fy - 0.3).powi(2) * 3.2).sqrt() < 0.09;
+        if sun {
+            image::Rgb([255, 214, 120])
+        } else if fy > hill {
+            image::Rgb([(30.0 + 40.0 * fx) as u8, (110.0 - 40.0 * fy) as u8, (60.0 + 30.0 * fx) as u8])
+        } else {
+            image::Rgb([(90.0 + 120.0 * fy) as u8, (60.0 + 80.0 * fy) as u8, (150.0 + 60.0 * fx) as u8])
+        }
+    });
+    img.save(&path).unwrap();
+    path
 }

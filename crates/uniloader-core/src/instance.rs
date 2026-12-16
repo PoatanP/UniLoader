@@ -246,6 +246,16 @@ pub struct Prefs {
     pub default_java_args: String,
     /// Reuse libraries, assets and Java already downloaded by other launchers.
     pub reuse_other_launchers: bool,
+    /// Accent color replacing the default green.
+    pub accent: Option<[u8; 3]>,
+    /// Color mixed into the app's surfaces.
+    pub tint: Option<[u8; 3]>,
+    /// Picture, GIF or video shown behind the app.
+    pub background: Option<PathBuf>,
+    /// 0..1: how strongly the background shows.
+    pub background_opacity: f32,
+    /// Blur radius in pixels.
+    pub background_blur: f32,
 }
 
 impl Default for Prefs {
@@ -262,6 +272,11 @@ impl Default for Prefs {
             fullscreen: false,
             default_java_args: String::new(),
             reuse_other_launchers: true,
+            accent: None,
+            tint: None,
+            background: None,
+            background_opacity: 0.7,
+            background_blur: 0.0,
         }
     }
 }

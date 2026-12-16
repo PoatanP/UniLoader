@@ -126,6 +126,47 @@ pub fn is_light() -> bool {
     CURRENT.load(std::sync::atomic::Ordering::Relaxed) == 1
 }
 
+// Custom colors from Settings → Appearance. 0 means "not set", otherwise 0x01RRGGBB.
+static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static TINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn load_color(a: &std::sync::atomic::AtomicU32) -> Option<Color32> {
+    let v = a.load(std::sync::atomic::Ordering::Relaxed);
+    (v != 0).then(|| rgb(v & 0xFF_FFFF))
+}
+
+/// The custom accent, or `default` when none is set.
+pub fn accent_or(default: Color32) -> Color32 {
+    accent().unwrap_or(default)
+}
+
+fn accent() -> Option<Color32> {
+    load_color(&ACCENT)
+}
+
+/// Linear blend from `a` to `b` by `t` (0..1).
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// Surfaces pick up a little of the custom tint color, if one is set.
+fn tinted_surface(c: Color32) -> Color32 {
+    match load_color(&TINT) {
+        Some(t) => mix(c, t, if is_light() { 0.16 } else { 0.12 }),
+        None => c,
+    }
+}
+
+/// Set (or clear) the accent color (Modrinth's green by default) and the
+/// tint mixed into backgrounds, then restyle.
+pub fn set_colors(ctx: &egui::Context, accent: Option<[u8; 3]>, tint: Option<[u8; 3]>) {
+    let enc = |c: Option<[u8; 3]>| c.map_or(0, |[r, g, b]| 0x0100_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32);
+    ACCENT.store(enc(accent), std::sync::atomic::Ordering::Relaxed);
+    TINT.store(enc(tint), std::sync::atomic::Ordering::Relaxed);
+    apply_visuals(ctx);
+}
+
 /// Switch theme and restyle egui's own widgets to match.
 pub fn set_theme(ctx: &egui::Context, theme: Theme) {
     let i = match theme {
@@ -140,32 +181,32 @@ pub fn set_theme(ctx: &egui::Context, theme: Theme) {
 #[allow(non_snake_case)]
 #[inline]
 pub fn CHROME() -> Color32 {
-    palette().chrome
+    tinted_surface(palette().chrome)
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn PAGE() -> Color32 {
-    palette().page
+    tinted_surface(palette().page)
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn RAISED() -> Color32 {
-    palette().raised
+    tinted_surface(palette().raised)
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn BUTTON() -> Color32 {
-    palette().button
+    tinted_surface(palette().button)
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn BUTTON_HOVER() -> Color32 {
-    palette().button_hover
+    tinted_surface(palette().button_hover)
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn DIVIDER() -> Color32 {
-    palette().divider
+    tinted_surface(palette().divider)
 }
 #[allow(non_snake_case)]
 #[inline]
@@ -190,22 +231,38 @@ pub fn FAINT() -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn BRAND() -> Color32 {
-    palette().brand
+    accent().unwrap_or(palette().brand)
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn BRAND_HOVER() -> Color32 {
-    palette().brand_hover
+    match accent() {
+        Some(a) => mix(a, if is_light() { Color32::BLACK } else { Color32::WHITE }, 0.18),
+        None => palette().brand_hover,
+    }
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn BRAND_BG() -> Color32 {
-    palette().brand_bg
+    match accent() {
+        Some(a) => mix(tinted_surface(palette().page), a, if is_light() { 0.24 } else { 0.22 }),
+        None => palette().brand_bg,
+    }
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn ON_BRAND() -> Color32 {
-    palette().on_brand
+    match accent() {
+        Some(a) => {
+            let l = 0.2126 * a.r() as f32 + 0.7152 * a.g() as f32 + 0.0722 * a.b() as f32;
+            if l > 140.0 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            }
+        }
+        None => palette().on_brand,
+    }
 }
 #[allow(non_snake_case)]
 #[inline]
@@ -902,4 +959,102 @@ pub fn setting_row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&m
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
     ui.add_space(14.0);
+}
+
+/// Hue/saturation wheel with a brightness bar. Returns (changed, released):
+/// `changed` while the color moves, `released` when a drag ends, to save then.
+pub fn color_wheel(ui: &mut Ui, tex: &mut Option<TextureHandle>, rgb: &mut [u8; 3], size: f32) -> (bool, bool) {
+    use egui::ecolor::Hsva;
+    let tex = tex.get_or_insert_with(|| {
+        let n = 256usize;
+        let mut px = Vec::with_capacity(n * n);
+        for y in 0..n {
+            for x in 0..n {
+                let dx = (x as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+                let dy = (y as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+                let r = (dx * dx + dy * dy).sqrt();
+                let h = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0);
+                let [cr, cg, cb] = Hsva::new(h, r.min(1.0), 1.0, 1.0).to_srgb();
+                // Soft edge so the circle isn't jagged.
+                let a = ((1.0 - r) * n as f32 / 2.0).clamp(0.0, 1.0);
+                px.push(Color32::from_rgba_unmultiplied(cr, cg, cb, (a * 255.0) as u8));
+            }
+        }
+        ui.ctx().load_texture("color-wheel", egui::ColorImage::new([n, n], px), egui::TextureOptions::LINEAR)
+    });
+    let mut hsv = Hsva::from_srgb(*rgb);
+    let mut changed = false;
+    let mut released = false;
+    ui.horizontal(|ui| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+        let c = rect.center();
+        let rad = size / 2.0;
+        ui.painter().image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        // Darken the wheel to show the current brightness.
+        ui.painter().circle_filled(c, rad, Color32::from_black_alpha(((1.0 - hsv.v) * 255.0) as u8));
+        if let Some(p) = resp.interact_pointer_pos() {
+            let d = p - c;
+            hsv.h = (d.y.atan2(d.x) / std::f32::consts::TAU).rem_euclid(1.0);
+            hsv.s = (d.length() / rad).min(1.0);
+            if hsv.v < 0.15 {
+                hsv.v = 1.0;
+            }
+            changed = true;
+        }
+        released |= resp.drag_stopped() || resp.clicked();
+        let ang = hsv.h * std::f32::consts::TAU;
+        let m = c + Vec2::new(ang.cos(), ang.sin()) * hsv.s * rad;
+        let [r, g, b] = hsv.to_srgb();
+        ui.painter().circle(m, 8.0, Color32::from_rgb(r, g, b), Stroke::new(2.5, Color32::WHITE));
+        ui.add_space(14.0);
+        // Brightness bar.
+        let (bar, resp) = ui.allocate_exact_size(Vec2::new(22.0, size), Sense::click_and_drag());
+        let full = Hsva::new(hsv.h, hsv.s, 1.0, 1.0).to_srgb();
+        let steps = 32;
+        for i in 0..steps {
+            let t0 = i as f32 / steps as f32;
+            let t1 = (i + 1) as f32 / steps as f32;
+            let v = 1.0 - (t0 + t1) / 2.0;
+            let col =
+                Color32::from_rgb((full[0] as f32 * v) as u8, (full[1] as f32 * v) as u8, (full[2] as f32 * v) as u8);
+            let r = Rect::from_min_max(
+                egui::pos2(bar.left(), bar.top() + t0 * bar.height()),
+                egui::pos2(bar.right(), bar.top() + t1 * bar.height() + 0.5),
+            );
+            ui.painter().rect_filled(r, 0.0, col);
+        }
+        ui.painter().rect_stroke(bar, CornerRadius::same(4), Stroke::new(1.0, DIVIDER()), egui::StrokeKind::Outside);
+        if let Some(p) = resp.interact_pointer_pos() {
+            hsv.v = (1.0 - (p.y - bar.top()) / bar.height()).clamp(0.0, 1.0);
+            changed = true;
+        }
+        released |= resp.drag_stopped() || resp.clicked();
+        let y = bar.top() + (1.0 - hsv.v) * bar.height();
+        ui.painter().rect_stroke(
+            Rect::from_min_max(egui::pos2(bar.left() - 3.0, y - 3.0), egui::pos2(bar.right() + 3.0, y + 3.0)),
+            CornerRadius::same(3),
+            Stroke::new(2.0, Color32::WHITE),
+            egui::StrokeKind::Middle,
+        );
+    });
+    if changed {
+        *rgb = hsv.to_srgb();
+    }
+    (changed, released)
+}
+
+/// Round color swatch button.
+pub fn swatch(ui: &mut Ui, color: Color32, selected: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().circle_filled(rect.center(), 12.0, color);
+    if selected || resp.hovered() {
+        ui.painter().circle_stroke(rect.center(), 14.0, Stroke::new(2.0, if selected { HEADING() } else { DIVIDER() }));
+    }
+    resp
 }

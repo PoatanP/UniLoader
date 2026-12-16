@@ -2,6 +2,7 @@
 //! `screenshot` example renders it headless for design review.
 
 pub mod app;
+pub mod background;
 mod dialogs;
 pub mod icons;
 pub mod jobs;
