@@ -3277,6 +3277,12 @@ impl App {
                     None => self.background = Some(Background::start(ctx, &path, look)),
                 }
                 let b = self.background.as_mut().expect("set above");
+                // Play only while UniLoader is the window in use.
+                let active = ctx.input(|i| {
+                    let v = i.viewport();
+                    v.focused.unwrap_or(true) && !v.minimized.unwrap_or(false)
+                });
+                b.set_paused(!active);
                 let err = b.error.take();
                 let tex = b.texture(ctx).map(|t| (t.id(), t.resolution_vec2()));
                 if let Some(e) = err {

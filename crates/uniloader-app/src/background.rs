@@ -30,6 +30,42 @@ pub struct Look {
     pub invert: bool,
 }
 
+/// The playback clock, shared by the UI and the worker so both agree on
+/// which frame is due. It can be paused (window not focused) and re-syncs
+/// when playback falls far behind, so it never gets stuck skipping frames.
+#[derive(Default)]
+struct Clock {
+    /// Wall-clock instant that corresponds to playback time zero.
+    anchor: Option<Instant>,
+    /// Set while paused: the playback time we stopped at.
+    paused_at: Option<Duration>,
+}
+
+/// Further behind than this, playback jumps to the frame at hand instead of
+/// trying to catch up.
+const RESYNC: Duration = Duration::from_millis(400);
+
+impl Clock {
+    /// Playback time now, starting the clock at `pts` if it hasn't started.
+    fn time(&mut self, now: Instant, pts: Duration) -> Duration {
+        if let Some(p) = self.paused_at {
+            return p;
+        }
+        let anchor = *self.anchor.get_or_insert_with(|| now.checked_sub(pts).unwrap_or(now));
+        now.saturating_duration_since(anchor)
+    }
+
+    fn resync(&mut self, now: Instant, pts: Duration) {
+        self.anchor = Some(now.checked_sub(pts).unwrap_or(now));
+    }
+}
+
+type SharedClock = Arc<std::sync::Mutex<Clock>>;
+
+fn lock(c: &SharedClock) -> std::sync::MutexGuard<'_, Clock> {
+    c.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 enum Msg {
     /// A frame and the time (since the start of playback) it is due.
     Frame(ColorImage, Duration),
@@ -45,8 +81,7 @@ pub struct Background {
     stop: Arc<AtomicBool>,
     tex: Option<TextureHandle>,
     next: Option<(ColorImage, Duration)>,
-    /// Wall-clock instant that corresponds to playback time zero.
-    clock: Option<Instant>,
+    clock: SharedClock,
     shown: Duration,
     /// Frames put on screen so far (for diagnostics).
     pub frames_shown: u64,
@@ -61,11 +96,12 @@ impl Background {
     fn start_at(ctx: &egui::Context, path: &Path, look: Look, at: Duration) -> Self {
         let (tx, rx) = sync_channel(4);
         let stop = Arc::new(AtomicBool::new(false));
-        let (p, s, c) = (path.to_path_buf(), stop.clone(), ctx.clone());
+        let clock = SharedClock::default();
+        let (p, s, c, k) = (path.to_path_buf(), stop.clone(), ctx.clone(), clock.clone());
         std::thread::Builder::new()
             .name("background".into())
             .spawn(move || {
-                let w = Worker { look, tx: &tx, stop: &s, ctx: &c, clock: None, start_at: at };
+                let w = Worker { look, tx: &tx, stop: &s, ctx: &c, clock: k, start_at: at };
                 if let Err(e) = w.run(&p) {
                     let _ = tx.send(Msg::Error(e));
                     c.request_repaint();
@@ -79,7 +115,7 @@ impl Background {
             stop,
             tex: None,
             next: None,
-            clock: None,
+            clock,
             shown: Duration::ZERO,
             frames_shown: 0,
             error: None,
@@ -94,6 +130,25 @@ impl Background {
         let tex = self.tex.take();
         *self = Self::start_at(ctx, path, look, at);
         self.tex = tex;
+    }
+
+    /// Pause or resume an animation (UniLoader pauses it while it isn't the
+    /// focused window). Resuming carries on from the same frame.
+    pub fn set_paused(&mut self, paused: bool) {
+        let now = Instant::now();
+        let mut c = lock(&self.clock);
+        match (paused, c.paused_at) {
+            (true, None) => {
+                if let Some(anchor) = c.anchor {
+                    c.paused_at = Some(now.saturating_duration_since(anchor));
+                }
+            }
+            (false, Some(at)) => {
+                c.paused_at = None;
+                c.anchor = Some(now.checked_sub(at).unwrap_or(now));
+            }
+            _ => {}
+        }
     }
 
     pub fn is(&self, path: &Path, look: Look) -> bool {
@@ -121,10 +176,19 @@ impl Background {
             }
             let Some((_, pts)) = &self.next else { break };
             let pts = *pts;
-            let clock = *self.clock.get_or_insert_with(|| now.checked_sub(pts).unwrap_or(now));
-            if clock + pts > now {
+            let mut clock = lock(&self.clock);
+            if clock.paused_at.is_some() {
                 break;
             }
+            let t = clock.time(now, pts);
+            if pts > t {
+                break;
+            }
+            if t - pts > RESYNC {
+                // Far behind (e.g. the PC was busy): carry on from this frame.
+                clock.resync(now, pts);
+            }
+            drop(clock);
             // Due (or late): take it, and keep going in case later ones are due too.
             let (img, pts) = self.next.take().expect("checked");
             self.shown = pts;
@@ -137,14 +201,20 @@ impl Background {
                 None => self.tex = Some(ctx.load_texture("uniloader-background", img, TextureOptions::LINEAR)),
             }
         }
-        match (&self.next, self.clock) {
-            (Some((_, pts)), Some(clock)) => ctx.request_repaint_after((clock + *pts).saturating_duration_since(now)),
-            _ if self.error.is_none() && (self.tex.is_none() || self.clock.is_some()) => {
+        let clock = lock(&self.clock);
+        if clock.paused_at.is_none() && self.error.is_none() {
+            match (&self.next, clock.anchor) {
+                (Some((_, pts)), Some(anchor)) => {
+                    ctx.request_repaint_after((anchor + *pts).saturating_duration_since(now))
+                }
                 // Waiting on the worker (first frame, or it's behind).
-                ctx.request_repaint_after(Duration::from_millis(15));
+                _ if self.tex.is_none() || clock.anchor.is_some() => {
+                    ctx.request_repaint_after(Duration::from_millis(15))
+                }
+                _ => {}
             }
-            _ => {}
         }
+        drop(clock);
         self.tex.as_ref()
     }
 }
@@ -166,8 +236,7 @@ struct Worker<'a> {
     tx: &'a SyncSender<Msg>,
     stop: &'a AtomicBool,
     ctx: &'a egui::Context,
-    /// Our copy of the playback clock, to tell which frames are late.
-    clock: Option<Instant>,
+    clock: SharedClock,
     /// Skip ahead to here (resuming after a settings change).
     start_at: Duration,
 }
@@ -205,13 +274,19 @@ impl Worker<'_> {
             return Plan::Skip;
         }
         let now = Instant::now();
-        let clock = *self.clock.get_or_insert_with(|| now.checked_sub(pts).unwrap_or(now));
-        // More than ~2 frames late: the UI would skip it anyway.
-        if clock + pts + Duration::from_millis(70) < now {
-            Plan::Skip
-        } else {
-            Plan::Show
+        let mut clock = lock(&self.clock);
+        let t = clock.time(now, pts);
+        if clock.paused_at.is_some() || pts + Duration::from_millis(70) >= t {
+            return Plan::Show;
         }
+        if t - pts > RESYNC {
+            // Decoding can't keep up (very large video, busy PC): show this
+            // frame and carry on from it rather than skipping forever.
+            clock.resync(now, pts);
+            return Plan::Show;
+        }
+        // A little late: the UI would skip it anyway.
+        Plan::Skip
     }
 
     fn send(&self, img: ColorImage, pts: Duration) -> bool {
@@ -278,11 +353,15 @@ impl Worker<'_> {
                 }
             }
             let mut conv = Avcc::for_track(track).ok_or("The video is missing its H.264 setup data.")?;
-            let mut dec = openh264::decoder::Decoder::with_api_config(
-                openh264::OpenH264API::from_source(),
-                openh264::decoder::DecoderConfig::new().flush_after_decode(openh264::decoder::Flush::NoFlush),
-            )
-            .map_err(|e| bad(&e))?;
+            let new_decoder = || {
+                openh264::decoder::Decoder::with_api_config(
+                    openh264::OpenH264API::from_source(),
+                    openh264::decoder::DecoderConfig::new().flush_after_decode(openh264::decoder::Flush::NoFlush),
+                )
+                .map_err(|e| bad(&e))
+            };
+            let mut dec = new_decoder()?;
+            let mut errors = 0;
             let mut packet = Vec::new();
             let mut t = 0u64;
             let mut decoded = 0;
@@ -293,7 +372,22 @@ impl Worker<'_> {
                 conv.convert(&sample.bytes, &mut packet);
                 // Every packet must be decoded (later frames depend on it),
                 // but late frames skip conversion, scaling and blur.
-                let Ok(Some(yuv)) = dec.decode(&packet) else { continue };
+                let yuv = match dec.decode(&packet) {
+                    Ok(Some(yuv)) => {
+                        errors = 0;
+                        yuv
+                    }
+                    Ok(None) => continue,
+                    Err(_) => {
+                        // A damaged stretch: start a fresh decoder, which picks
+                        // up again at the next keyframe.
+                        errors += 1;
+                        if errors == 8 {
+                            dec = new_decoder()?;
+                        }
+                        continue;
+                    }
+                };
                 decoded += 1;
                 match self.plan(pts) {
                     Plan::Stop => return Ok(()),
@@ -313,7 +407,7 @@ impl Worker<'_> {
                 }
             }
             if decoded == 0 {
-                return Err("The video has no frames UniLoader can decode.".into());
+                return Err("UniLoader can't decode this video. Use an 8-bit H.264 MP4 (most MP4s are).".into());
             }
             // Times keep counting up across loops, so the clock stays valid.
             offset += Duration::from_secs_f64(t as f64 / timescale);
