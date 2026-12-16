@@ -43,10 +43,20 @@ fn main() {
         "settings@bg",
         "home@grad",
         "settings@grad",
+        "settings-themes",
+        "settings@logo",
+        "settings@logosimple",
     ] {
         let ctx = egui::Context::default();
         let mut app = uniloader_ui::app::App::new(&ctx);
-        app.demo(view.trim_end_matches("@bg").trim_end_matches("@grad"), sample_hits());
+        let base = match view.split_once('@') {
+            Some((v, "bg" | "grad" | "logo" | "logosimple")) => v,
+            _ => view,
+        };
+        app.demo(base, sample_hits());
+        if view.contains("@logo") {
+            app.demo_logo_colors([0x3B, 0x82, 0xF6], [0x8B, 0x5C, 0xF6], view.ends_with("simple"));
+        }
         if view.ends_with("@bg") {
             let colors = uniloader_ui::theme::Colors { accent: Some([0x8B, 0x5C, 0xF6]), ..Default::default() };
             app.demo_style(colors, Some(make_backdrop()), 12.0);

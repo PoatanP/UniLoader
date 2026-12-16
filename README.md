@@ -27,6 +27,10 @@ premium tier, no accounts, no tracking. One small native executable.
   optional background tint (each can be a two-color gradient), and put a
   picture, GIF or MP4 (H.264) video behind the app with adjustable opacity,
   blur and color inversion.
+- **Themes:** Settings → Themes saves your whole look (color theme, accent and
+  tint colors or gradients, background with its opacity, blur and invert, and
+  the logo with its colors) as a named theme you can apply, update, rename or
+  delete. Background files stay where they are, so keep them in place.
 - **Settings like the Modrinth App's:** Dark, Light and OLED themes; Java
   installations per major version (install from Mojang, detect what's already
   on the PC, or browse); default memory, Java arguments and window size;
@@ -87,7 +91,8 @@ push (see the `build` workflow artifacts).
 
 - The UniLoader anvil logo (`crates/uniloader-app/assets/logo`) was made by
   the project's author. Settings → Appearance → App logo switches between the
-  full-color and one-color versions, or your own picture.
+  full-color and one-color versions, or your own picture. Logo colors recolors
+  the anvil and the rings separately on either version.
 
 - Video backgrounds are decoded with [OpenH264](https://github.com/cisco/openh264)
   (BSD-2-Clause, built from source) via the `openh264` and `mp4` crates.

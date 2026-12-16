@@ -710,6 +710,7 @@ pub enum Glyph {
     Brush,
     Gamepad,
     Box,
+    Palette,
 }
 
 pub fn glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
@@ -858,6 +859,13 @@ pub fn glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
             p.circle_stroke(pt(8.0, 15.0), 4.5 * u, s);
             p.add(line(&[(11.2, 11.8), (20.0, 3.0)]));
             p.add(line(&[(16.0, 7.0), (19.0, 10.0)]));
+        }
+        Glyph::Palette => {
+            p.circle_stroke(c, 9.0 * u, s);
+            for (x, y) in [(8.0, 9.0), (12.5, 7.0), (16.5, 10.0)] {
+                p.circle_filled(pt(x, y), 1.6 * u, color);
+            }
+            p.circle_filled(pt(14.5, 15.5), 2.2 * u, color);
         }
         Glyph::Brush => {
             p.add(line(&[(20.0, 3.0), (10.0, 13.0)]));

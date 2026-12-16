@@ -238,6 +238,16 @@ pub enum LogoStyle {
     Custom,
 }
 
+/// Custom colors for the two parts of the bundled logo. `None` keeps the
+/// default (the original colors on the complex logo, the accent on the
+/// simple one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogoColors {
+    pub anvil: Option<[u8; 3]>,
+    pub rings: Option<[u8; 3]>,
+}
+
 /// App settings that aren't tied to one instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -278,6 +288,87 @@ pub struct Prefs {
     pub logo: LogoStyle,
     /// UniLoader's copy of the user's own logo.
     pub custom_logo: Option<PathBuf>,
+    pub logo_colors: LogoColors,
+    /// Looks the user saved in Settings > Themes.
+    pub saved_themes: Vec<SavedTheme>,
+}
+
+/// Everything about how UniLoader looks. A saved theme is one of these.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualStyle {
+    pub theme: Theme,
+    pub accent: Option<[u8; 3]>,
+    pub accent2: Option<[u8; 3]>,
+    pub tint: Option<[u8; 3]>,
+    pub tint2: Option<[u8; 3]>,
+    pub background: Option<PathBuf>,
+    pub background_opacity: f32,
+    pub background_blur: f32,
+    pub background_invert: bool,
+    pub logo: LogoStyle,
+    pub custom_logo: Option<PathBuf>,
+    pub logo_colors: LogoColors,
+}
+
+impl Default for VisualStyle {
+    fn default() -> Self {
+        Prefs::default().visual()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedTheme {
+    pub id: u64,
+    pub name: String,
+    pub style: VisualStyle,
+}
+
+impl Prefs {
+    /// The current look, as a theme would save it.
+    pub fn visual(&self) -> VisualStyle {
+        VisualStyle {
+            theme: self.theme,
+            accent: self.accent,
+            accent2: self.accent2,
+            tint: self.tint,
+            tint2: self.tint2,
+            background: self.background.clone(),
+            background_opacity: self.background_opacity,
+            background_blur: self.background_blur,
+            background_invert: self.background_invert,
+            logo: self.logo,
+            custom_logo: self.custom_logo.clone(),
+            logo_colors: self.logo_colors,
+        }
+    }
+
+    /// Switch to a saved look. Settings that aren't visual stay as they are.
+    pub fn apply_visual(&mut self, s: &VisualStyle) {
+        self.theme = s.theme;
+        self.accent = s.accent;
+        self.accent2 = s.accent2;
+        self.tint = s.tint;
+        self.tint2 = s.tint2;
+        self.background = s.background.clone();
+        self.background_opacity = s.background_opacity;
+        self.background_blur = s.background_blur;
+        self.background_invert = s.background_invert;
+        self.logo = s.logo;
+        self.custom_logo = s.custom_logo.clone();
+        self.logo_colors = s.logo_colors;
+    }
+
+    /// The saved theme that matches the current look, if any.
+    pub fn active_theme(&self) -> Option<u64> {
+        let now = self.visual();
+        self.saved_themes.iter().find(|t| t.style == now).map(|t| t.id)
+    }
+
+    /// A theme id no saved theme uses yet.
+    pub fn next_theme_id(&self) -> u64 {
+        self.saved_themes.iter().map(|t| t.id + 1).max().unwrap_or(1)
+    }
 }
 
 impl Default for Prefs {
@@ -304,6 +395,8 @@ impl Default for Prefs {
             background_invert: false,
             logo: LogoStyle::Complex,
             custom_logo: None,
+            logo_colors: LogoColors::default(),
+            saved_themes: Vec::new(),
         }
     }
 }
@@ -367,5 +460,46 @@ impl Library {
         }
         ok.sort_by_key(|i| i.meta.name.to_lowercase());
         (ok, bad)
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn saved_theme_round_trips_every_visual_setting() {
+        let mut p = Prefs {
+            theme: Theme::Oled,
+            accent: Some([1, 2, 3]),
+            accent2: Some([4, 5, 6]),
+            tint: Some([7, 8, 9]),
+            tint2: Some([10, 11, 12]),
+            background: Some("C:/bg.mp4".into()),
+            background_opacity: 0.4,
+            background_blur: 6.0,
+            background_invert: true,
+            logo: LogoStyle::Simple,
+            custom_logo: Some("logo.png".into()),
+            logo_colors: LogoColors { anvil: Some([0, 0, 255]), rings: Some([128, 0, 255]) },
+            ..Prefs::default()
+        };
+        let saved = p.visual();
+        p.saved_themes.push(SavedTheme { id: p.next_theme_id(), name: "Night".into(), style: saved.clone() });
+        assert_eq!(p.active_theme(), Some(1));
+
+        p.apply_visual(&VisualStyle::default());
+        p.show_play_time = false;
+        assert_eq!(p.active_theme(), None);
+        assert_eq!(p.background, None);
+
+        p.apply_visual(&saved);
+        assert_eq!(p.visual(), saved);
+        assert!(!p.show_play_time, "non-visual settings are left alone");
+
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Prefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.saved_themes, p.saved_themes);
+        assert_eq!(back.next_theme_id(), 2);
     }
 }

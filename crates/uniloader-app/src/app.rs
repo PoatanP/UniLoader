@@ -70,6 +70,7 @@ enum SettingsTab {
     Defaults,
     Resources,
     Import,
+    Themes,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -174,7 +175,11 @@ pub struct App {
     logo_previews: crate::logo::Previews,
     color_target: ColorTarget,
     color_stop: u8,
+    logo_part: Option<u8>,
     blur_edit: Option<f32>,
+    theme_name: String,
+    theme_rename: Option<(u64, String)>,
+    theme_logos: std::collections::HashMap<u64, (uniloader_core::instance::VisualStyle, egui::TextureHandle)>,
 }
 
 impl App {
@@ -258,7 +263,11 @@ impl App {
             logo_previews: Default::default(),
             color_target: ColorTarget::Accent,
             color_stop: 0,
+            logo_part: None,
             blur_edit: None,
+            theme_name: String::new(),
+            theme_rename: None,
+            theme_logos: Default::default(),
         };
         if app.library.prefs.default_page == "library" {
             app.view = View::Library;
@@ -2227,6 +2236,7 @@ impl App {
                                     SettingsTab::Defaults => self.settings_defaults(ui),
                                     SettingsTab::Resources => self.settings_resources(ui, ctx),
                                     SettingsTab::Import => self.settings_import(ui, ctx),
+                                    SettingsTab::Themes => self.settings_themes(ui),
                                 }
                             });
                         });
@@ -2291,7 +2301,7 @@ impl App {
 
     fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         let p = &self.library.prefs;
-        self.logo.texture(ctx, p.logo, p.custom_logo.as_deref(), t::BRAND())
+        self.logo.texture(ctx, p.logo, p.custom_logo.as_deref(), t::BRAND(), p.logo_colors)
     }
 
     fn settings_logo(&mut self, ui: &mut egui::Ui) {
@@ -2302,7 +2312,8 @@ impl App {
                 .color(t::SECONDARY()),
         );
         ui.add_space(10.0);
-        self.logo_previews.update(ui.ctx(), self.library.prefs.custom_logo.as_deref(), t::BRAND());
+        let p = &self.library.prefs;
+        self.logo_previews.update(ui.ctx(), p.custom_logo.as_deref(), t::BRAND(), p.logo_colors);
         let mut pick: Option<LogoStyle> = None;
         let mut choose_file = false;
         ui.horizontal(|ui| {
@@ -2385,6 +2396,8 @@ impl App {
                 choose_file = true;
             }
         }
+        ui.add_space(14.0);
+        self.settings_logo_colors(ui);
         if choose_file {
             if let Some(src) = crate::dialogs::pick_image() {
                 match crate::logo::import_custom(&src) {
@@ -2398,6 +2411,325 @@ impl App {
         }
         if let Some(style) = pick {
             self.library.prefs.logo = style;
+            self.save_prefs();
+        }
+    }
+
+    /// Colors for the anvil and the rings of the bundled logos.
+    /// Settings > Themes: saved looks the user can swap between.
+    fn settings_themes(&mut self, ui: &mut egui::Ui) {
+        use uniloader_core::instance::{SavedTheme, VisualStyle};
+        ui.label(t::bold("Themes", 16.0));
+        ui.label(
+            RichText::new(
+                "Save your current look as a theme: color theme, accent and tint colors or gradients, \
+                 background and its opacity, blur and invert, and the logo with its colors. \
+                 Apply a theme to switch everything back in one click.",
+            )
+            .color(t::SECONDARY()),
+        );
+        ui.add_space(12.0);
+        let mut save_new = false;
+        ui.horizontal(|ui| {
+            let n = self.library.prefs.saved_themes.len() + 1;
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.theme_name)
+                    .hint_text(format!("Theme {n}"))
+                    .desired_width(260.0)
+                    .margin(Margin::symmetric(10, 8)),
+            );
+            save_new |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            save_new |= t::glyph_button(ui, Glyph::Plus, "Save current look", false, true).clicked();
+        });
+        if save_new {
+            let id = self.library.prefs.next_theme_id();
+            let name = match self.theme_name.trim() {
+                "" => format!("Theme {}", self.library.prefs.saved_themes.len() + 1),
+                n => n.to_string(),
+            };
+            let style = self.capture_look(id);
+            self.library.prefs.saved_themes.push(SavedTheme { id, name, style });
+            self.theme_name.clear();
+            self.save_prefs();
+        }
+        ui.add_space(18.0);
+
+        let active = self.library.prefs.active_theme();
+        let default_style = VisualStyle::default();
+        let default_active = self.library.prefs.visual() == default_style;
+        enum Act {
+            Apply(VisualStyle),
+            Update(u64),
+            Rename(u64, String),
+            Delete(u64),
+        }
+        let mut act = None;
+        let themes = self.library.prefs.saved_themes.clone();
+        let card_w = 236.0;
+        let cols = ((ui.available_width() + 14.0) / (card_w + 14.0)).floor().max(1.0) as usize;
+        let mut entries: Vec<Option<&SavedTheme>> = vec![None];
+        entries.extend(themes.iter().map(Some));
+        for row in entries.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for entry in row {
+                    let (id, name, style, is_active) = match entry {
+                        None => (0, "UniLoader default", &default_style, default_active),
+                        Some(th) => (th.id, th.name.as_str(), &th.style, active == Some(th.id)),
+                    };
+                    ui.allocate_ui(Vec2::new(card_w, 260.0), |ui| {
+                        ui.set_width(card_w);
+                        let logo = self.theme_logo(ui.ctx(), id, style);
+                        t::card(ui, |ui| {
+                            ui.set_width(card_w - 28.0);
+                            theme_preview(ui, style, &logo, card_w - 28.0);
+                            ui.add_space(8.0);
+                            match &mut self.theme_rename {
+                                Some((rid, text)) if *rid == id => {
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(text)
+                                            .id(egui::Id::unique(("theme-rename", id)))
+                                            .desired_width(card_w - 28.0)
+                                            .margin(Margin::symmetric(8, 6)),
+                                    );
+                                    if r.lost_focus() {
+                                        act = Some(Act::Rename(id, text.trim().to_string()));
+                                    }
+                                }
+                                _ => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(t::bold(name, 15.0).color(t::HEADING()));
+                                        if is_active {
+                                            ui.label(t::bold("Active", 12.0).color(t::BRAND()));
+                                        }
+                                    });
+                                }
+                            }
+                            ui.label(RichText::new(describe_look(style)).size(12.5).color(t::SECONDARY()));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let label = if is_active { "Applied" } else { "Apply" };
+                                if t::primary(ui, label, 34.0, !is_active).clicked() {
+                                    act = Some(Act::Apply(style.clone()));
+                                }
+                                if id != 0 {
+                                    if t::icon_button(ui, Glyph::Update, 34.0, "Save the current look into this theme")
+                                        .clicked()
+                                    {
+                                        act = Some(Act::Update(id));
+                                    }
+                                    if t::icon_button(ui, Glyph::Sliders, 34.0, "Rename").clicked() {
+                                        self.theme_rename = Some((id, name.to_string()));
+                                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(("theme-rename", id))));
+                                    }
+                                    if t::icon_button(ui, Glyph::Close, 34.0, "Delete this theme").clicked() {
+                                        act = Some(Act::Delete(id));
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+            });
+            ui.add_space(14.0);
+        }
+        if themes.is_empty() {
+            ui.label(
+                RichText::new("No saved themes yet. Set up a look in Appearance, then save it here.").color(t::FAINT()),
+            );
+        }
+
+        match act {
+            None => {}
+            Some(Act::Apply(style)) => self.apply_look(ui.ctx(), &style),
+            Some(Act::Update(id)) => {
+                let style = self.capture_look(id);
+                if let Some(th) = self.library.prefs.saved_themes.iter_mut().find(|t| t.id == id) {
+                    th.style = style;
+                }
+                self.theme_logos.remove(&id);
+                self.save_prefs();
+            }
+            Some(Act::Rename(id, name)) => {
+                self.theme_rename = None;
+                if let Some(th) = self.library.prefs.saved_themes.iter_mut().find(|t| t.id == id) {
+                    if !name.is_empty() {
+                        th.name = name;
+                    }
+                }
+                self.save_prefs();
+            }
+            Some(Act::Delete(id)) => {
+                let prefs = &mut self.library.prefs;
+                let gone = prefs.saved_themes.iter().position(|t| t.id == id).map(|i| prefs.saved_themes.remove(i));
+                // Remove the theme's copy of a custom logo if nothing uses it now.
+                if let Some(logo) = gone.and_then(|t| t.style.custom_logo) {
+                    let used = prefs.custom_logo.as_ref() == Some(&logo)
+                        || prefs.saved_themes.iter().any(|t| t.style.custom_logo.as_ref() == Some(&logo));
+                    if !used && logo.starts_with(themes_dir()) {
+                        let _ = std::fs::remove_file(&logo);
+                    }
+                }
+                self.theme_logos.remove(&id);
+                self.save_prefs();
+            }
+        }
+    }
+
+    /// The current look, with a custom logo copied so the theme keeps it
+    /// even after the user picks another logo.
+    fn capture_look(&mut self, id: u64) -> uniloader_core::instance::VisualStyle {
+        if let Some(src) = self.library.prefs.custom_logo.clone() {
+            let dir = themes_dir();
+            if !src.starts_with(&dir) && src.exists() {
+                let dest = dir.join(format!("{id}-logo.png"));
+                let copied = std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&src, &dest));
+                match copied {
+                    // Point the current look at the copy too, so it shows as this theme.
+                    Ok(_) => self.library.prefs.custom_logo = Some(dest),
+                    Err(e) => self.error(format!("Couldn't keep the custom logo with the theme: {e}")),
+                }
+            }
+        }
+        self.library.prefs.visual()
+    }
+
+    fn apply_look(&mut self, ctx: &egui::Context, style: &uniloader_core::instance::VisualStyle) {
+        let p = &mut self.library.prefs;
+        p.apply_visual(style);
+        t::set_theme(ctx, p.theme);
+        t::set_colors(ctx, colors_of(p));
+        self.logo_part = None;
+        self.save_prefs();
+    }
+
+    fn theme_logo(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        style: &uniloader_core::instance::VisualStyle,
+    ) -> egui::TextureHandle {
+        if let Some((s, tex)) = self.theme_logos.get(&id) {
+            if s == style {
+                return tex.clone();
+            }
+        }
+        let brand = t::palette_for(style.theme).brand;
+        let accent = style.accent.map_or(brand, |[r, g, b]| Color32::from_rgb(r, g, b));
+        let tex = crate::logo::thumbnail(
+            ctx,
+            &format!("theme-logo-{id}"),
+            style.logo,
+            style.custom_logo.as_deref(),
+            accent,
+            style.logo_colors,
+        );
+        self.theme_logos.insert(id, (style.clone(), tex.clone()));
+        tex
+    }
+
+    fn settings_logo_colors(&mut self, ui: &mut egui::Ui) {
+        use uniloader_core::instance::LogoStyle;
+        ui.label(t::bold("Logo colors", 15.0));
+        let custom = self.library.prefs.logo == LogoStyle::Custom;
+        ui.label(
+            RichText::new(if custom {
+                "These color the Complex and Simple logos; your own picture keeps its colors."
+            } else {
+                "Recolor the anvil and the rings. Default keeps the original colors (Simple uses your accent)."
+            })
+            .color(t::SECONDARY()),
+        );
+        ui.add_space(8.0);
+        let colors = self.library.prefs.logo_colors;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (part, label, c) in [(0u8, "Anvil", colors.anvil), (1, "Rings", colors.rings)] {
+                let sel = self.logo_part == Some(part);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(150.0, 38.0), egui::Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect(
+                    r,
+                    CornerRadius::same(12),
+                    if sel { t::BUTTON() } else { t::RAISED() },
+                    Stroke::new(1.5, if sel { t::HEADING() } else { t::DIVIDER() }),
+                    egui::StrokeKind::Inside,
+                );
+                let dot = egui::pos2(r.left() + 20.0, r.center().y);
+                match c {
+                    Some(c) => {
+                        ui.painter().circle_filled(dot, 9.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    }
+                    None => {
+                        ui.painter().circle_stroke(dot, 8.0, Stroke::new(1.5, t::FAINT()));
+                    }
+                }
+                let text = format!("{label}: {}", if c.is_some() { "custom" } else { "default" });
+                ui.painter().text(
+                    egui::pos2(r.left() + 38.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    t::bold_font(13.0),
+                    t::HEADING(),
+                );
+                if resp.clicked() {
+                    self.logo_part = if sel { None } else { Some(part) };
+                }
+            }
+        });
+        let Some(part) = self.logo_part else { return };
+        ui.add_space(10.0);
+        let current = if part == 0 { colors.anvil } else { colors.rings };
+        let mut rgb = current.unwrap_or(if part == 0 { [0xF1, 0x64, 0x36] } else { [0x1B, 0xD9, 0x6A] });
+        let mut set: Option<Option<[u8; 3]>> = None;
+        let mut save = false;
+        ui.horizontal_top(|ui| {
+            let (changed, released) = t::color_wheel(ui, &mut self.wheel_tex, &mut rgb, 150.0);
+            if changed {
+                set = Some(Some(rgb));
+            }
+            save |= released;
+            ui.add_space(20.0);
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(340.0);
+                    for hex in
+                        [0xF16436, 0x1BD96A, 0x4F9CFF, 0x8B5CF6, 0xFF5DA2, 0xFF496E, 0xF5D547, 0x2CD4D9, 0xFFFFFF]
+                    {
+                        let c = [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
+                        if t::swatch(ui, Color32::from_rgb(c[0], c[1], c[2]), current == Some(c)).clicked() {
+                            set = Some(Some(c));
+                            save = true;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let mut hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                let r =
+                    ui.add(egui::TextEdit::singleline(&mut hex).desired_width(110.0).margin(Margin::symmetric(10, 8)));
+                if r.changed() {
+                    if let Some(c) = parse_hex(&hex) {
+                        set = Some(Some(c));
+                        save = true;
+                    }
+                }
+                ui.add_space(6.0);
+                if t::secondary(ui, "Back to default", current.is_some()).clicked() {
+                    set = Some(None);
+                    save = true;
+                }
+            });
+        });
+        if let Some(v) = set {
+            let lc = &mut self.library.prefs.logo_colors;
+            if part == 0 {
+                lc.anvil = v;
+            } else {
+                lc.rings = v;
+            }
+        }
+        if save {
             self.save_prefs();
         }
     }
@@ -3362,8 +3694,44 @@ impl App {
             self.settings_tab = match tab {
                 "-java" => SettingsTab::Java,
                 "-resources" => SettingsTab::Resources,
+                "-themes" => SettingsTab::Themes,
                 _ => SettingsTab::Appearance,
             };
+        }
+        if view == "settings-themes" {
+            use uniloader_core::instance::{LogoColors, LogoStyle, SavedTheme, VisualStyle};
+            let base = VisualStyle::default();
+            let looks = [
+                (
+                    "Midnight anvil",
+                    VisualStyle {
+                        theme: Theme::Oled,
+                        accent: Some([0x3B, 0x82, 0xF6]),
+                        logo_colors: LogoColors { anvil: Some([0x3B, 0x82, 0xF6]), rings: Some([0x8B, 0x5C, 0xF6]) },
+                        ..base.clone()
+                    },
+                ),
+                (
+                    "Sunset",
+                    VisualStyle {
+                        accent: Some([0xFF, 0x5D, 0xA2]),
+                        accent2: Some([0xFF, 0xA5, 0x3B]),
+                        tint: Some([0xD9, 0x2C, 0x8A]),
+                        tint2: Some([0xFF, 0x8A, 0x3B]),
+                        background: Some("sunset.mp4".into()),
+                        logo: LogoStyle::Simple,
+                        ..base.clone()
+                    },
+                ),
+                ("Daylight", VisualStyle { theme: Theme::Light, accent: Some([0x10, 0xB9, 0x81]), ..base.clone() }),
+            ];
+            for (i, (name, style)) in looks.into_iter().enumerate() {
+                self.library.prefs.saved_themes.push(SavedTheme { id: i as u64 + 1, name: name.into(), style });
+            }
+            let first = self.library.prefs.saved_themes[0].style.clone();
+            self.library.prefs.apply_visual(&first);
+            t::set_theme(&self.ctx, first.theme);
+            t::set_colors(&self.ctx, colors_of(&self.library.prefs));
         }
         self.home_requested = true;
         self.home_packs = hits.iter().take(6).cloned().collect();
@@ -3431,6 +3799,14 @@ impl App {
 
     /// Headless design review only: custom colors and background.
     #[doc(hidden)]
+    /// For screenshots: recolor the logo's anvil and rings.
+    pub fn demo_logo_colors(&mut self, anvil: [u8; 3], rings: [u8; 3], simple: bool) {
+        use uniloader_core::instance::{LogoColors, LogoStyle};
+        self.library.prefs.logo_colors = LogoColors { anvil: Some(anvil), rings: Some(rings) };
+        self.library.prefs.logo = if simple { LogoStyle::Simple } else { LogoStyle::Complex };
+        self.logo_part = Some(0);
+    }
+
     pub fn demo_style(&mut self, colors: t::Colors, background: Option<PathBuf>, blur: f32) {
         let p = &mut self.library.prefs;
         (p.accent, p.accent2, p.tint, p.tint2) = (colors.accent, colors.accent2, colors.tint, colors.tint2);
@@ -3907,8 +4283,9 @@ fn play_time_text(secs: u64) -> String {
     }
 }
 
-const SETTINGS_TABS: [(SettingsTab, Glyph, &str); 8] = [
+const SETTINGS_TABS: [(SettingsTab, Glyph, &str); 9] = [
     (SettingsTab::Appearance, Glyph::Brush, "Appearance"),
+    (SettingsTab::Themes, Glyph::Palette, "Themes"),
     (SettingsTab::Account, Glyph::User, "Account"),
     (SettingsTab::CurseForge, Glyph::Key, "CurseForge"),
     (SettingsTab::Privacy, Glyph::Shield, "Privacy"),
@@ -3947,6 +4324,117 @@ fn settings_tab_button(ui: &mut egui::Ui, g: Glyph, label: &str, selected: bool)
 }
 
 /// A small picture of the app in `theme`, like Modrinth's theme picker.
+fn themes_dir() -> PathBuf {
+    uniloader_core::paths::data_dir().join("themes")
+}
+
+/// One line on what a saved look holds.
+fn describe_look(s: &uniloader_core::instance::VisualStyle) -> String {
+    use uniloader_core::instance::LogoStyle;
+    let theme = match s.theme {
+        Theme::Dark => "Dark",
+        Theme::Light => "Light",
+        Theme::Oled => "OLED",
+    };
+    let logo = match s.logo {
+        LogoStyle::Complex => "complex logo",
+        LogoStyle::Simple => "simple logo",
+        LogoStyle::Custom => "own logo",
+    };
+    let bg = match s.background.as_ref().and_then(|p| p.file_name()) {
+        Some(n) => format!(", background {}", n.to_string_lossy()),
+        None => String::new(),
+    };
+    format!("{theme}, {logo}{bg}")
+}
+
+/// Mini mock-up of the app in a saved look.
+fn theme_preview(ui: &mut egui::Ui, s: &uniloader_core::instance::VisualStyle, logo: &egui::TextureHandle, w: f32) {
+    let p = t::palette_for(s.theme);
+    let c = |v: Option<[u8; 3]>| v.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 112.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let tint = |base: Color32| match c(s.tint) {
+        Some(t) => t::mix(base, t, 0.14),
+        None => base,
+    };
+    painter.rect_filled(rect, CornerRadius::same(10), tint(p.chrome));
+    // Tint gradient wash.
+    if let Some(t2) = c(s.tint2) {
+        let t1 = c(s.tint).unwrap_or(p.chrome);
+        let a = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 70);
+        gradient_rect(&painter, rect.shrink(1.0), a(t1), a(t2));
+    }
+    if s.background.is_some() {
+        // Stripes stand in for the background picture.
+        let a = (s.background_opacity.clamp(0.0, 1.0) * 60.0) as u8;
+        for i in 0..8 {
+            let x = rect.left() + i as f32 * w / 7.0;
+            painter.line_segment(
+                [egui::pos2(x, rect.bottom()), egui::pos2(x + 40.0, rect.top())],
+                Stroke::new(10.0, Color32::from_white_alpha(a)),
+            );
+        }
+    }
+    let side = egui::Rect::from_min_size(rect.min, Vec2::new(30.0, rect.height()));
+    painter.image(
+        logo.id(),
+        egui::Rect::from_center_size(egui::pos2(side.center().x, rect.top() + 16.0), Vec2::splat(20.0)),
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    let accent = c(s.accent).unwrap_or(p.brand);
+    for i in 0..3 {
+        painter.circle_filled(
+            egui::pos2(side.center().x, rect.top() + 42.0 + i as f32 * 16.0),
+            4.0,
+            if i == 0 { accent } else { p.button },
+        );
+    }
+    let sheet = egui::Rect::from_min_max(rect.min + Vec2::new(30.0, 14.0), rect.max);
+    let sheet_fill = tint(p.page);
+    let sheet_fill = if s.background.is_some() { sheet_fill.gamma_multiply(0.8) } else { sheet_fill };
+    painter.rect_filled(sheet, CornerRadius { nw: 8, ne: 0, sw: 0, se: 10 }, sheet_fill);
+    let card = egui::Rect::from_min_size(sheet.min + Vec2::new(10.0, 10.0), Vec2::new(sheet.width() - 20.0, 30.0));
+    painter.rect_filled(card, CornerRadius::same(6), tint(p.raised));
+    painter.rect_filled(
+        egui::Rect::from_min_size(card.min + Vec2::new(30.0, 8.0), Vec2::new(60.0, 6.0)),
+        CornerRadius::same(3),
+        p.heading,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(card.min + Vec2::new(30.0, 18.0), Vec2::new(40.0, 5.0)),
+        CornerRadius::same(3),
+        p.secondary,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::splat(18.0)),
+        CornerRadius::same(4),
+        p.button,
+    );
+    // Accent (or its gradient) as a play button.
+    let button =
+        egui::Rect::from_min_size(egui::pos2(sheet.left() + 10.0, card.bottom() + 12.0), Vec2::new(90.0, 22.0));
+    match c(s.accent2) {
+        Some(a2) => gradient_rect(&painter, button, accent, a2),
+        None => {
+            painter.rect_filled(button, CornerRadius::same(6), accent);
+        }
+    }
+}
+
+/// Left-to-right gradient fill.
+fn gradient_rect(painter: &egui::Painter, r: egui::Rect, a: Color32, b: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(r.left_top(), a);
+    mesh.colored_vertex(r.right_top(), b);
+    mesh.colored_vertex(r.right_bottom(), b);
+    mesh.colored_vertex(r.left_bottom(), a);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+}
+
 fn theme_card(ui: &mut egui::Ui, theme: Theme, name: &str, selected: bool) -> egui::Response {
     let p = t::palette_for(theme);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(168.0, 150.0), egui::Sense::click());
