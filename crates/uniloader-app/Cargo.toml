@@ -1,0 +1,16 @@
+[package]
+name = "uniloader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lean, ad-free Minecraft mod and modpack manager"
+
+[[bin]]
+name = "uniloader"
+path = "src/main.rs"
+
+[dependencies]
+uniloader-core = { path = "../uniloader-core" }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+rfd = "0.18"
+open = "5"

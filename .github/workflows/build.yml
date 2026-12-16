@@ -1,0 +1,21 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p uniloader-core
+      - run: cargo build --release -p uniloader
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uniloader-windows
+          path: target/release/uniloader.exe
