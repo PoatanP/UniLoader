@@ -3,6 +3,7 @@ name = "uniloader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 description = "Lean, ad-free Minecraft mod and modpack manager"
 
 [lib]
@@ -28,9 +29,12 @@ open = "5"
 openh264 = "0.9"
 mp4 = "0.14"
 resvg = { version = "0.45", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 
 # The Microsoft sign-in window (Edge WebView2, built into Windows 10 and 11).
 [target.'cfg(windows)'.dependencies]
 wry = "0.58"
 tao = "0.38"
+
+[build-dependencies]
+winresource = "0.1"

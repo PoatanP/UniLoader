@@ -170,6 +170,8 @@ pub struct App {
     sizes: Option<(u64, u64)>,
     background: Option<crate::background::Background>,
     wheel_tex: Option<egui::TextureHandle>,
+    logo: crate::logo::Logo,
+    logo_previews: crate::logo::Previews,
     color_target: ColorTarget,
     color_stop: u8,
     blur_edit: Option<f32>,
@@ -252,6 +254,8 @@ impl App {
             sizes: None,
             background: None,
             wheel_tex: None,
+            logo: Default::default(),
+            logo_previews: Default::default(),
             color_target: ColorTarget::Accent,
             color_stop: 0,
             blur_edit: None,
@@ -784,9 +788,13 @@ impl App {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(12.0);
             // Logo mark.
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-            t::brand_rect(ui, rect, CornerRadius::same(12), false);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "U", t::bold_font(21.0), t::ON_BRAND());
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(46.0), egui::Sense::hover());
+            match self.logo_texture(&ctx) {
+                Some(tex) => {
+                    egui::Image::new(&tex).paint_at(ui, rect);
+                }
+                None => t::brand_rect(ui, rect.shrink(3.0), CornerRadius::same(12), false),
+            }
             ui.add_space(10.0);
             if t::nav_button(ui, Glyph::Home, self.view == View::Home, "Home").clicked() {
                 self.view = View::Home;
@@ -2250,6 +2258,8 @@ impl App {
             }
         });
         ui.add_space(26.0);
+        self.settings_logo(ui);
+        ui.add_space(26.0);
         self.settings_colors(ui);
         ui.add_space(26.0);
         self.settings_background(ui);
@@ -2275,6 +2285,119 @@ impl App {
             });
         });
         if changed {
+            self.save_prefs();
+        }
+    }
+
+    fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let p = &self.library.prefs;
+        self.logo.texture(ctx, p.logo, p.custom_logo.as_deref(), t::BRAND())
+    }
+
+    fn settings_logo(&mut self, ui: &mut egui::Ui) {
+        use uniloader_core::instance::LogoStyle;
+        ui.label(t::bold("App logo", 16.0));
+        ui.label(
+            RichText::new("Shown in the window, the taskbar and the sidebar. The simple logo uses your accent color.")
+                .color(t::SECONDARY()),
+        );
+        ui.add_space(10.0);
+        self.logo_previews.update(ui.ctx(), self.library.prefs.custom_logo.as_deref(), t::BRAND());
+        let mut pick: Option<LogoStyle> = None;
+        let mut choose_file = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let current = self.library.prefs.logo;
+            for (style, name) in
+                [(LogoStyle::Complex, "Complex"), (LogoStyle::Simple, "Simple"), (LogoStyle::Custom, "Your own")]
+            {
+                let tex = match style {
+                    LogoStyle::Complex => self.logo_previews.complex.clone(),
+                    LogoStyle::Simple => self.logo_previews.simple.clone(),
+                    LogoStyle::Custom => self.logo_previews.custom.clone(),
+                };
+                let selected = current == style;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(132.0, 150.0), egui::Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let border = if selected {
+                    t::BRAND()
+                } else if resp.hovered() {
+                    t::BUTTON_HOVER()
+                } else {
+                    t::DIVIDER()
+                };
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(14),
+                    t::RAISED(),
+                    Stroke::new(2.0, border),
+                    egui::StrokeKind::Inside,
+                );
+                let pic =
+                    egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 58.0), Vec2::splat(84.0));
+                match &tex {
+                    Some(tex) => {
+                        egui::Image::new(tex).paint_at(ui, pic);
+                    }
+                    None => {
+                        ui.painter().rect_stroke(
+                            pic.shrink(6.0),
+                            CornerRadius::same(12),
+                            Stroke::new(1.5, t::FAINT()),
+                            egui::StrokeKind::Inside,
+                        );
+                        t::glyph(
+                            ui,
+                            egui::Rect::from_center_size(pic.center(), Vec2::splat(26.0)),
+                            Glyph::Plus,
+                            t::SECONDARY(),
+                        );
+                    }
+                }
+                let c = egui::pos2(rect.left() + 22.0, rect.bottom() - 22.0);
+                ui.painter().circle_stroke(
+                    c,
+                    7.0,
+                    Stroke::new(2.0, if selected { t::BRAND() } else { t::SECONDARY() }),
+                );
+                if selected {
+                    ui.painter().circle_filled(c, 3.5, t::BRAND());
+                }
+                ui.painter().text(
+                    egui::pos2(c.x + 16.0, c.y),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    t::bold_font(14.0),
+                    t::HEADING(),
+                );
+                if resp.clicked() {
+                    if style == LogoStyle::Custom && tex.is_none() {
+                        choose_file = true;
+                    } else {
+                        pick = Some(style);
+                    }
+                }
+            }
+        });
+        if self.library.prefs.custom_logo.is_some() {
+            ui.add_space(8.0);
+            if t::glyph_button(ui, Glyph::Folder, "Change your logo…", false, true).clicked() {
+                choose_file = true;
+            }
+        }
+        if choose_file {
+            if let Some(src) = crate::dialogs::pick_image() {
+                match crate::logo::import_custom(&src) {
+                    Ok(dest) => {
+                        self.library.prefs.custom_logo = Some(dest);
+                        pick = Some(LogoStyle::Custom);
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+        }
+        if let Some(style) = pick {
+            self.library.prefs.logo = style;
             self.save_prefs();
         }
     }

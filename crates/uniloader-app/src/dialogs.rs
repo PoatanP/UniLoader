@@ -62,3 +62,16 @@ pub fn pick_background() -> Option<PathBuf> {
 pub fn pick_background() -> Option<PathBuf> {
     None
 }
+
+#[cfg(feature = "native")]
+pub fn pick_image() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Choose a logo")
+        .add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico"])
+        .pick_file()
+}
+
+#[cfg(not(feature = "native"))]
+pub fn pick_image() -> Option<PathBuf> {
+    None
+}

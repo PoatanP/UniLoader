@@ -225,6 +225,19 @@ pub enum Theme {
     Oled,
 }
 
+/// Which logo UniLoader shows (window, taskbar and in the app).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogoStyle {
+    /// The full-color anvil logo.
+    #[default]
+    Complex,
+    /// The one-color version, drawn in the accent color.
+    Simple,
+    /// The user's own picture.
+    Custom,
+}
+
 /// App settings that aren't tied to one instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -262,6 +275,9 @@ pub struct Prefs {
     pub background_blur: f32,
     /// Show the background with its colors inverted.
     pub background_invert: bool,
+    pub logo: LogoStyle,
+    /// UniLoader's copy of the user's own logo.
+    pub custom_logo: Option<PathBuf>,
 }
 
 impl Default for Prefs {
@@ -286,6 +302,8 @@ impl Default for Prefs {
             background_opacity: 0.7,
             background_blur: 0.0,
             background_invert: false,
+            logo: LogoStyle::Complex,
+            custom_logo: None,
         }
     }
 }

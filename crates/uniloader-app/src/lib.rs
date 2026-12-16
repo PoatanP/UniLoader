@@ -6,4 +6,5 @@ pub mod background;
 mod dialogs;
 pub mod icons;
 pub mod jobs;
+pub mod logo;
 pub mod theme;

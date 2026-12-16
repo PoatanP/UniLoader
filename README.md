@@ -85,6 +85,10 @@ push (see the `build` workflow artifacts).
 
 ## Credits
 
+- The UniLoader anvil logo (`crates/uniloader-app/assets/logo`) was made by
+  the project's author. Settings → Appearance → App logo switches between the
+  full-color and one-color versions, or your own picture.
+
 - Video backgrounds are decoded with [OpenH264](https://github.com/cisco/openh264)
   (BSD-2-Clause, built from source) via the `openh264` and `mp4` crates.
 
