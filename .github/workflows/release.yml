@@ -1,0 +1,47 @@
+name: release
+
+# Push a tag like v0.1.0 to build UniLoader for Windows and publish a
+# GitHub release with the .exe and a zip.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p uniloader-core
+      - run: cargo build --release -p uniloader
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/uniloader.exe "dist/UniLoader-$tag-windows-x64.exe"
+          New-Item -ItemType Directory pkg | Out-Null
+          Copy-Item target/release/uniloader.exe pkg/UniLoader.exe
+          Copy-Item README.md, LICENSE, CHANGELOG.md pkg/
+          Compress-Archive -Path pkg/* -DestinationPath "dist/UniLoader-$tag-windows-x64.zip"
+          Get-FileHash dist/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          # Release notes: this version's section of the changelog.
+          $notes = (Get-Content CHANGELOG.md -Raw) -split "(?m)^## " | Where-Object { $_ -match "^$($tag.TrimStart('v')) " } | Select-Object -First 1
+          ("## " + $notes).Trim() | Out-File -Encoding utf8 notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: UniLoader ${{ inputs.tag || github.ref_name }}
+          body_path: notes.md
+          files: dist/*

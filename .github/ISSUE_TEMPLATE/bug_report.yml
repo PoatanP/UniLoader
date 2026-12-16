@@ -1,0 +1,34 @@
+name: Bug report
+description: Something in UniLoader doesn't work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: UniLoader version
+      description: Shown at the bottom of the Settings sidebar.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+  - type: input
+    id: instance
+    attributes:
+      label: Instance or modpack (if it's about one)
+      placeholder: "COBBLEVERSE, Fabric 1.21.1"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Don't paste API keys or anything from accounts.json.
