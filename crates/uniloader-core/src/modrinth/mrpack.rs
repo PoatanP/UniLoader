@@ -133,6 +133,8 @@ pub fn import_mrpack(pack: &Path, target_dir: &Path) -> Result<MrpackImport> {
         memory_mb: None,
         java_args: None,
         java_path: None,
+        icon_url: None,
+        last_played: None,
     };
     let mut instance = Instance { dir: target_dir.to_path_buf(), meta };
     instance.sync_mods_folder()?;

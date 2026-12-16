@@ -196,3 +196,22 @@ fn check(resp: reqwest::blocking::Response) -> Result<reqwest::blocking::Respons
         Err(Error::Other(format!("Modrinth API returned HTTP {}", resp.status().as_u16())))
     }
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+}
+
+impl Modrinth {
+    /// Look up many projects at once (names and icons).
+    pub fn projects(ids: &[String]) -> Result<Vec<Project>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = serde_json::to_string(ids).expect("json");
+        Ok(check(client().get(format!("{BASE}/projects")).query(&[("ids", ids)]).send()?)?.json()?)
+    }
+}

@@ -361,3 +361,19 @@ mod tests {
         assert_eq!(m.jar.as_deref(), Some("1.20.1"));
     }
 }
+
+/// Release versions, newest first, from Mojang's list.
+pub fn minecraft_releases() -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct M {
+        versions: Vec<E>,
+    }
+    #[derive(Deserialize)]
+    struct E {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    let m: M = client().get(VERSION_MANIFEST).send()?.error_for_status()?.json()?;
+    Ok(m.versions.into_iter().filter(|v| v.kind == "release").map(|v| v.id).collect())
+}

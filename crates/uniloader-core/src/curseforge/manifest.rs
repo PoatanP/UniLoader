@@ -145,6 +145,8 @@ pub fn import_pack(zip_path: &Path, target_dir: &Path) -> Result<PackImport> {
         memory_mb: None,
         java_args: None,
         java_path: None,
+        icon_url: None,
+        last_played: None,
     };
     let mut instance = Instance { dir: target_dir.to_path_buf(), meta };
     instance.sync_mods_folder()?;
@@ -281,18 +283,22 @@ mod tests {
                         display_name: Some("JEI".into()),
                         source: ModSource::CurseForge { project_id: 238222, file_id: 4712866 },
                         enabled: true,
+                        icon_url: None,
                     },
                     ModEntry {
                         file_name: "mine.jar".into(),
                         display_name: None,
                         source: ModSource::Local,
                         enabled: true,
+                        icon_url: None,
                     },
                 ],
                 origin: Origin::Created,
                 memory_mb: None,
                 java_args: None,
                 java_path: None,
+                icon_url: None,
+                last_played: None,
             },
         };
         let zip_path = tmp.path().join("pack.zip");

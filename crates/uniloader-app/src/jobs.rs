@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-use eframe::egui;
+use egui;
 use uniloader_core::catalog::{InstallReport, SearchResult, Update};
 use uniloader_core::instance::Instance;
 use uniloader_core::launch::auth::{Account, DeviceCode};
@@ -25,6 +25,8 @@ pub enum Outcome {
         report: InstallReport,
         note: Option<String>,
     },
+    Refreshed(Instance),
+    Versions(Vec<String>),
     Adopted {
         dirs: Vec<PathBuf>,
         errors: Vec<String>,
@@ -52,6 +54,12 @@ pub struct Jobs {
     rx: Receiver<Msg>,
     pub running: usize,
     pub status: Option<String>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Jobs {

@@ -5,12 +5,24 @@ edition.workspace = true
 license.workspace = true
 description = "Lean, ad-free Minecraft mod and modpack manager"
 
+[lib]
+name = "uniloader_ui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "uniloader"
 path = "src/main.rs"
+required-features = ["native"]
+
+[features]
+default = ["native"]
+# The desktop window. Off for the headless screenshot tool.
+native = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
 uniloader-core = { path = "../uniloader-core" }
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "persistence"] }
-rfd = "0.18"
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "persistence"], optional = true }
+rfd = { version = "0.18", optional = true }
 open = "5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

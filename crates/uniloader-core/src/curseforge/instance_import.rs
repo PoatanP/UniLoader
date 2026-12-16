@@ -133,7 +133,7 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
             (Some(p), Some(f)) => ModSource::CurseForge { project_id: p, file_id: f },
             _ => ModSource::Local,
         };
-        mods.push(ModEntry { file_name: base, display_name: a.name.clone(), source, enabled });
+        mods.push(ModEntry { file_name: base, display_name: a.name.clone(), source, enabled, icon_url: None });
     }
 
     let origin = if cf.project_id.is_some() || cf.manifest.is_some() {
@@ -155,6 +155,8 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
         memory_mb: cf.allocated_memory.filter(|&m| m > 0),
         java_args: cf.java_args_override.filter(|s| !s.trim().is_empty()),
         java_path: None,
+        icon_url: None,
+        last_played: None,
     })
 }
 

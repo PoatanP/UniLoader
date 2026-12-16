@@ -1,15 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod jobs;
+use uniloader_ui::app::App;
+
+struct Native(App);
+
+impl eframe::App for Native {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.0.draw(ui);
+    }
+}
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: egui::ViewportBuilder::default()
             .with_title("UniLoader")
-            .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([820.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("UniLoader", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("UniLoader", options, Box::new(|cc| Ok(Box::new(Native(App::new(&cc.egui_ctx))))))
 }

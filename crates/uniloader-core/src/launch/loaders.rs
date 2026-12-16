@@ -127,3 +127,67 @@ pub(crate) fn hide_console(cmd: &mut Command) {
 
 #[cfg(not(windows))]
 pub(crate) fn hide_console(_cmd: &mut Command) {}
+
+/// Newest loader version for a Minecraft version (stable where the loader
+/// marks it).
+pub fn latest_version(kind: LoaderKind, mc: &str) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct FabricEntry {
+        loader: FabricLoader,
+    }
+    #[derive(serde::Deserialize)]
+    struct FabricLoader {
+        version: String,
+        #[serde(default)]
+        stable: Option<bool>,
+    }
+    let none = || Error::Other(format!("No {} version found for Minecraft {mc}", kind.label()));
+    match kind {
+        LoaderKind::Vanilla => Ok(String::new()),
+        LoaderKind::Fabric | LoaderKind::Quilt => {
+            let url = if kind == LoaderKind::Fabric {
+                format!("https://meta.fabricmc.net/v2/versions/loader/{mc}")
+            } else {
+                format!("https://meta.quiltmc.org/v3/versions/loader/{mc}")
+            };
+            let list: Vec<FabricEntry> = client().get(url).send()?.error_for_status()?.json()?;
+            list.iter()
+                .find(|e| e.loader.stable.unwrap_or(true) && !e.loader.version.contains("beta"))
+                .or(list.first())
+                .map(|e| e.loader.version.clone())
+                .ok_or_else(none)
+        }
+        LoaderKind::Forge => {
+            #[derive(serde::Deserialize)]
+            struct Promos {
+                promos: std::collections::HashMap<String, String>,
+            }
+            let p: Promos = client()
+                .get("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")
+                .send()?
+                .error_for_status()?
+                .json()?;
+            p.promos
+                .get(&format!("{mc}-recommended"))
+                .or_else(|| p.promos.get(&format!("{mc}-latest")))
+                .cloned()
+                .ok_or_else(none)
+        }
+        LoaderKind::NeoForge => {
+            #[derive(serde::Deserialize)]
+            struct Versions {
+                versions: Vec<String>,
+            }
+            let v: Versions = client()
+                .get("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge")
+                .send()?
+                .error_for_status()?
+                .json()?;
+            // NeoForge 21.1.x is for Minecraft 1.21.1, 20.4.x for 1.20.4, etc.
+            let rest = mc.strip_prefix("1.").ok_or_else(none)?;
+            let prefix = if rest.contains('.') { format!("{rest}.") } else { format!("{rest}.0.") };
+            let all: Vec<&String> = v.versions.iter().filter(|x| x.starts_with(&prefix)).collect();
+            all.iter().rev().find(|x| !x.contains("beta")).or(all.last()).map(|s| s.to_string()).ok_or_else(none)
+        }
+    }
+}

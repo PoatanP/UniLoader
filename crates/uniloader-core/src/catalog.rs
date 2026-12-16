@@ -193,8 +193,20 @@ pub fn install_mod(inst: &mut Instance, hit: &Hit, cf_key: Option<&str>) -> Resu
             install_curseforge(inst, &CurseForge::new(key), id, &mut HashSet::new(), &mut report)?;
         }
     }
+    for m in inst.meta.mods.iter_mut() {
+        let same = match (&m.source, hit.source) {
+            (ModSource::Modrinth { project_id, .. }, Source::Modrinth) => *project_id == hit.id,
+            (ModSource::CurseForge { project_id, .. }, Source::CurseForge) => project_id.to_string() == hit.id,
+            _ => false,
+        };
+        if same {
+            m.display_name = Some(hit.title.clone());
+            m.icon_url = hit.icon_url.clone();
+        }
+    }
     inst.sync_mods_folder()?;
     inst.save()?;
+    fetch_metadata(inst, cf_key);
     Ok(report)
 }
 
@@ -234,6 +246,7 @@ fn install_modrinth(
             display_name: Some(if v.name.is_empty() { file.filename.clone() } else { v.name.clone() }),
             source: src,
             enabled: true,
+            icon_url: None,
         });
         report.installed.push(file.filename.clone());
     }
@@ -275,6 +288,7 @@ fn install_curseforge(
                     display_name: Some(f.display_name.clone()),
                     source: ModSource::CurseForge { project_id: mod_id, file_id: f.id },
                     enabled: true,
+                    icon_url: None,
                 });
                 report.installed.push(f.file_name.clone());
             }
@@ -514,6 +528,7 @@ pub fn fetch_curseforge_pack_files(
                     display_name: Some(f.display_name.clone()),
                     source: ModSource::CurseForge { project_id: f.mod_id, file_id: f.id },
                     enabled: true,
+                    icon_url: None,
                 });
                 report.installed.push(f.file_name.clone());
             }
@@ -562,6 +577,7 @@ pub fn install_modpack(
                 project_id: Some(hit.id.clone()),
                 version_id: Some(v.id.clone()),
             };
+            inst.meta.icon_url = hit.icon_url.clone();
             crate::modrinth::mrpack::fetch_pending(&imp.pending, |i, n| {
                 progress(format!("Downloading files {i}/{n}"))
             })?;
@@ -591,6 +607,7 @@ pub fn install_modpack(
                 file_id: Some(f.id),
                 version: Some(f.display_name.clone()),
             };
+            inst.meta.icon_url = hit.icon_url.clone();
             let report = fetch_curseforge_pack_files(&mut inst, &imp.pending, Some(key), |i, n| {
                 progress(format!("Downloading mods {i}/{n}"))
             })?;
@@ -621,4 +638,75 @@ pub fn unique_dir(root: &std::path::Path, name: &str) -> std::path::PathBuf {
         n += 1;
     }
     p
+}
+
+/// Fill in names and icons for mods that came from a catalogue but are
+/// missing them (imported instances, dependencies, packs). Returns true if
+/// anything changed. Failures are ignored: this is cosmetic.
+pub fn fetch_metadata(inst: &mut Instance, cf_key: Option<&str>) -> bool {
+    let mut changed = false;
+    let mr_ids: Vec<String> = inst
+        .meta
+        .mods
+        .iter()
+        .filter(|m| m.icon_url.is_none())
+        .filter_map(|m| match &m.source {
+            ModSource::Modrinth { project_id, .. } => Some(project_id.clone()),
+            _ => None,
+        })
+        .collect();
+    for chunk in mr_ids.chunks(100) {
+        if let Ok(projects) = Modrinth::projects(chunk) {
+            for p in projects {
+                for m in inst.meta.mods.iter_mut() {
+                    if matches!(&m.source, ModSource::Modrinth { project_id, .. } if *project_id == p.id) {
+                        m.display_name = Some(p.title.clone());
+                        m.icon_url = Some(p.icon_url.clone().unwrap_or_default());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(key) = cf_key {
+        let cf_ids: Vec<u64> = inst
+            .meta
+            .mods
+            .iter()
+            .filter(|m| m.icon_url.is_none())
+            .filter_map(|m| match m.source {
+                ModSource::CurseForge { project_id, .. } => Some(project_id),
+                _ => None,
+            })
+            .collect();
+        let api = CurseForge::new(key);
+        for chunk in cf_ids.chunks(200) {
+            if let Ok(mods) = api.mods(chunk) {
+                for p in mods {
+                    for m in inst.meta.mods.iter_mut() {
+                        if matches!(m.source, ModSource::CurseForge { project_id, .. } if project_id == p.id) {
+                            m.display_name = Some(p.name.clone());
+                            // Empty string = looked up, no icon (don't ask again).
+                            m.icon_url =
+                                Some(p.logo.as_ref().and_then(|l| l.thumbnail_url.clone()).unwrap_or_default());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Pack icon for instances that came from a CurseForge modpack.
+        if inst.meta.icon_url.is_none() {
+            if let crate::instance::Origin::CurseForgePack { project_id: Some(id), .. } = inst.meta.origin {
+                if let Ok(m) = api.get_mod(id) {
+                    inst.meta.icon_url = Some(m.logo.and_then(|l| l.thumbnail_url).unwrap_or_default());
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        let _ = inst.save();
+    }
+    changed
 }

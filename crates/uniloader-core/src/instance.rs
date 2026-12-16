@@ -37,6 +37,8 @@ pub struct ModEntry {
     pub source: ModSource,
     #[serde(default = "yes")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
 }
 
 fn yes() -> bool {
@@ -73,6 +75,11 @@ pub struct InstanceMeta {
     pub java_args: Option<String>,
     #[serde(default)]
     pub java_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    /// Unix seconds of the last launch from UniLoader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +89,29 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// Make a new, empty instance folder under `root`.
+    pub fn create(root: &Path, name: &str, minecraft_version: &str, loader: Loader) -> Result<Self> {
+        let dir = crate::catalog::unique_dir(root, name);
+        std::fs::create_dir_all(dir.join("mods")).at(&dir)?;
+        let inst = Instance {
+            dir,
+            meta: InstanceMeta {
+                name: name.trim().to_string(),
+                minecraft_version: minecraft_version.trim().to_string(),
+                loader,
+                mods: Vec::new(),
+                origin: Origin::Created,
+                memory_mb: None,
+                java_args: None,
+                java_path: None,
+                icon_url: None,
+                last_played: None,
+            },
+        };
+        inst.save()?;
+        Ok(inst)
+    }
+
     pub fn load(dir: &Path) -> Result<Self> {
         let meta = read_json(&dir.join(META_FILE))?;
         Ok(Self { dir: dir.to_path_buf(), meta })
@@ -137,6 +167,7 @@ impl Instance {
                         display_name: None,
                         source: ModSource::Local,
                         enabled,
+                        icon_url: None,
                     });
                     changed = true;
                 }
