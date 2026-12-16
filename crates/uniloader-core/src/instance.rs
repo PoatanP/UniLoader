@@ -276,7 +276,20 @@ impl Library {
     pub fn open_default() -> Result<Self> {
         let dir = crate::paths::data_dir();
         std::fs::create_dir_all(&dir).at(&dir)?;
-        Self::open(dir.join("library.json"))
+        let path = dir.join("library.json");
+        match Self::open(path.clone()) {
+            Ok(lib) => Ok(lib),
+            Err(e) => {
+                // An unreadable file must not leave the library without a
+                // path, or nothing (like the CurseForge key) could be saved.
+                // Keep the bad file for inspection and start fresh.
+                let _ = std::fs::rename(&path, path.with_extension("json.broken"));
+                let lib = Library { path, ..Default::default() };
+                lib.save()?;
+                eprintln!("library.json was unreadable ({e}); started a new one");
+                Ok(lib)
+            }
+        }
     }
 
     pub fn save(&self) -> Result<()> {

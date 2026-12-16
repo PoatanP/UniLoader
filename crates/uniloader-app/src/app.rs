@@ -296,11 +296,19 @@ impl App {
     }
 
     fn info(&mut self, text: impl Into<String>) {
-        self.notices.push(Notice { text: text.into(), error: false, links: vec![] });
+        let text = text.into();
+        if !self.notices.iter().any(|n| n.text == text) {
+            self.notices.push(Notice { text, error: false, links: vec![] });
+        }
     }
 
     fn error(&mut self, text: impl Into<String>) {
-        self.notices.push(Notice { text: text.into(), error: true, links: vec![] });
+        let text = text.into();
+        // The same message again (e.g. from repeated searches) shouldn't stack up.
+        if self.notices.iter().any(|n| n.text == text) {
+            return;
+        }
+        self.notices.push(Notice { text, error: true, links: vec![] });
     }
 
     fn save_library(&mut self) {
@@ -545,7 +553,9 @@ impl App {
             loader,
             page: b.page,
             page_size: b.page_size,
-            curseforge: b.curseforge,
+            // Without a key the sidebar already says CurseForge is skipped;
+            // don't raise an error on every search.
+            curseforge: b.curseforge && self.cf_key().is_some(),
             modrinth: b.modrinth,
             sort: b.sort,
             categories: b.categories.iter().cloned().collect(),
@@ -2573,23 +2583,50 @@ impl App {
             "CurseForge API key",
             "Lets UniLoader search and download from CurseForge. Modrinth needs nothing.",
             |ui| {
+                let mut save = false;
+                let mut confirm = false;
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let r = ui.add(
                         egui::TextEdit::singleline(&mut self.settings_key)
                             .password(true)
-                            .hint_text("API key")
+                            .hint_text("Paste your API key")
                             .desired_width(360.0)
                             .margin(Margin::symmetric(12, 9)),
                     );
+                    // Save as soon as the key is pasted or typed, not only on "Save".
+                    save |= r.changed();
+                    confirm |= r.lost_focus() && self.cf_key().is_some();
                     if t::secondary(ui, "Save", true).clicked() {
-                        let k = self.settings_key.trim().to_string();
-                        self.library.curseforge_api_key = (!k.is_empty()).then_some(k);
+                        save = true;
+                        confirm = true;
+                    }
+                });
+                if save {
+                    let k = clean_key(&self.settings_key);
+                    let new = (!k.is_empty()).then_some(k);
+                    if new != self.library.curseforge_api_key {
+                        self.library.curseforge_api_key = new;
                         self.save_library();
                         self.home_requested = false;
                         self.metadata_fetched.clear();
-                        self.info("CurseForge key saved.");
+                        // Drop "add your key" notices now that there is one.
+                        if self.cf_key().is_some() {
+                            self.notices.retain(|n| !n.text.contains("API key"));
+                        }
                     }
-                });
+                }
+                if confirm && self.cf_key().is_some() && !self.notices.iter().any(|n| n.text == "CurseForge key saved.")
+                {
+                    self.info("CurseForge key saved.");
+                }
+                ui.label(
+                    RichText::new(match self.cf_key() {
+                        Some(_) => "A key is saved. CurseForge results are included.",
+                        None => "No key saved yet.",
+                    })
+                    .color(if self.cf_key().is_some() { t::BRAND() } else { t::FAINT() })
+                    .size(12.0),
+                );
                 if ui.link("Get a free key at console.curseforge.com").clicked() {
                     let _ = open::that("https://console.curseforge.com/");
                 }
@@ -3541,4 +3578,9 @@ fn dir_size(dir: &std::path::Path) -> u64 {
             Err(_) => 0,
         })
         .sum()
+}
+
+/// A pasted API key without surrounding spaces, quotes or line breaks.
+fn clean_key(k: &str) -> String {
+    k.trim().trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_string()
 }
