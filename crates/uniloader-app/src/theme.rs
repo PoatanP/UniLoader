@@ -1,49 +1,59 @@
-//! UniLoader's look: dark graphite with one green accent, plus a few
-//! reusable widgets (badges, tiles, toggles, primary buttons).
+//! UniLoader's look, modelled on the Modrinth app: near-black chrome, a
+//! slightly lighter content sheet, raised cards, pill navigation, Inter type
+//! and one green brand color. Plus the reusable widgets built on it.
 
 use egui::{
-    self, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, TextureHandle, Ui, Vec2,
+    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, RichText,
+    Sense, Stroke, TextureHandle, Ui, Vec2,
 };
 
-pub const RAIL: Color32 = Color32::from_rgb(0x0C, 0x0D, 0x10);
-pub const BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
-pub const HEADER: Color32 = Color32::from_rgb(0x16, 0x19, 0x1E);
-pub const SURFACE: Color32 = Color32::from_rgb(0x1A, 0x1D, 0x22);
-pub const SURFACE2: Color32 = Color32::from_rgb(0x1E, 0x21, 0x27);
-pub const CHIP: Color32 = Color32::from_rgb(0x23, 0x27, 0x2E);
-pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x2A, 0x31);
-pub const LINE: Color32 = Color32::from_rgb(0x1F, 0x22, 0x28);
-pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xED);
-pub const TEXT2: Color32 = Color32::from_rgb(0xC3, 0xC8, 0xCF);
-pub const MUTED: Color32 = Color32::from_rgb(0x8A, 0x90, 0x99);
-pub const FAINT: Color32 = Color32::from_rgb(0x6F, 0x76, 0x80);
-pub const ACCENT: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x97);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x6B, 0xE8, 0xB1);
-pub const ACCENT_BG: Color32 = Color32::from_rgb(0x23, 0x33, 0x2C);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x0C, 0x0D, 0x10);
-pub const WARN: Color32 = Color32::from_rgb(0xF0, 0xB4, 0x5B);
-pub const WARN_BG: Color32 = Color32::from_rgb(0x2A, 0x24, 0x18);
-pub const ERR: Color32 = Color32::from_rgb(0xF2, 0x8B, 0x82);
-pub const ERR_BG: Color32 = Color32::from_rgb(0x3A, 0x1F, 0x1F);
-pub const MR: Color32 = Color32::from_rgb(0x5F, 0xD6, 0xA4);
-pub const MR_BG: Color32 = Color32::from_rgb(0x18, 0x30, 0x2A);
-pub const CF: Color32 = Color32::from_rgb(0xF2, 0xA3, 0x6B);
-pub const CF_BG: Color32 = Color32::from_rgb(0x2E, 0x23, 0x1B);
+// Surfaces (darkest to lightest).
+pub const CHROME: Color32 = Color32::from_rgb(0x16, 0x18, 0x1C); // nav + top bar
+pub const PAGE: Color32 = Color32::from_rgb(0x1D, 0x1F, 0x23); // content sheet
+pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x29, 0x2E); // cards
+pub const BUTTON: Color32 = Color32::from_rgb(0x34, 0x36, 0x3C);
+pub const BUTTON_HOVER: Color32 = Color32::from_rgb(0x42, 0x44, 0x4A);
+pub const DIVIDER: Color32 = Color32::from_rgb(0x34, 0x36, 0x3C);
+
+// Text.
+pub const HEADING: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub const TEXT: Color32 = Color32::from_rgb(0xB0, 0xBA, 0xC5);
+pub const SECONDARY: Color32 = Color32::from_rgb(0x96, 0xA2, 0xB0);
+pub const FAINT: Color32 = Color32::from_rgb(0x77, 0x7B, 0x8B);
+
+// Brand and status colors.
+pub const BRAND: Color32 = Color32::from_rgb(0x1B, 0xD9, 0x6A);
+pub const BRAND_HOVER: Color32 = Color32::from_rgb(0x42, 0xE6, 0x86);
+pub const BRAND_BG: Color32 = Color32::from_rgb(0x1F, 0x4A, 0x34);
+pub const ON_BRAND: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
+pub const ORANGE: Color32 = Color32::from_rgb(0xFF, 0xA3, 0x47);
+pub const ORANGE_BG: Color32 = Color32::from_rgb(0x45, 0x34, 0x24);
+pub const RED: Color32 = Color32::from_rgb(0xFF, 0x49, 0x6E);
+pub const RED_BG: Color32 = Color32::from_rgb(0x45, 0x22, 0x2B);
+pub const CF_COLOR: Color32 = Color32::from_rgb(0xF1, 0x64, 0x36);
+pub const CF_BG: Color32 = Color32::from_rgb(0x45, 0x2A, 0x22);
+
+const BOLD: &str = "bold";
+const HEAVY: &str = "heavy";
 
 pub fn apply(ctx: &egui::Context) {
+    install_fonts(ctx);
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = SURFACE;
-    v.extreme_bg_color = SURFACE;
-    v.faint_bg_color = HEADER;
-    v.window_stroke = Stroke::new(1.0, BORDER);
-    v.window_corner_radius = CornerRadius::same(14);
-    v.menu_corner_radius = CornerRadius::same(10);
+    v.panel_fill = CHROME;
+    v.window_fill = RAISED;
+    v.extreme_bg_color = CHROME; // text inputs
+    v.faint_bg_color = RAISED;
+    v.window_stroke = Stroke::new(1.0, DIVIDER);
+    v.window_corner_radius = CornerRadius::same(16);
+    v.window_shadow = egui::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(120) };
+    v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(100) };
+    v.menu_corner_radius = CornerRadius::same(12);
     v.override_text_color = Some(TEXT);
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = ACCENT_BG;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
-    let r = CornerRadius::same(9);
+    v.hyperlink_color = BRAND;
+    v.selection.bg_fill = BRAND_BG;
+    v.selection.stroke = Stroke::new(1.0, BRAND);
+    v.text_cursor.stroke = Stroke::new(2.0, BRAND);
+    let r = CornerRadius::same(12);
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -52,134 +62,182 @@ pub fn apply(ctx: &egui::Context) {
         &mut v.widgets.open,
     ] {
         w.corner_radius = r;
+        w.expansion = 0.0;
     }
-    v.widgets.noninteractive.bg_fill = SURFACE;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT2);
-    v.widgets.inactive.bg_fill = SURFACE2;
-    v.widgets.inactive.weak_bg_fill = SURFACE2;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    v.widgets.noninteractive.bg_fill = RAISED;
+    v.widgets.noninteractive.weak_bg_fill = RAISED;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, DIVIDER);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    v.widgets.inactive.bg_fill = BUTTON;
+    v.widgets.inactive.weak_bg_fill = BUTTON;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.hovered.bg_fill = CHIP;
-    v.widgets.hovered.weak_bg_fill = CHIP;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3F, 0x47));
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.active.bg_fill = Color32::from_rgb(0x2A, 0x2E, 0x36);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x2A, 0x2E, 0x36);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+    v.widgets.hovered.bg_fill = BUTTON_HOVER;
+    v.widgets.hovered.weak_bg_fill = BUTTON_HOVER;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, HEADING);
+    v.widgets.active.bg_fill = BUTTON_HOVER;
+    v.widgets.active.weak_bg_fill = BUTTON_HOVER;
+    v.widgets.active.bg_stroke = Stroke::NONE;
+    v.widgets.active.fg_stroke = Stroke::new(1.0, HEADING);
+    v.widgets.open.weak_bg_fill = BUTTON_HOVER;
     v.slider_trailing_fill = true;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(14.0, 7.0);
-        s.spacing.interact_size.y = 32.0;
-        s.spacing.slider_width = 260.0;
-        s.spacing.window_margin = egui::Margin::same(18);
-        use egui::{FontFamily::Proportional, TextStyle};
-        s.text_styles.insert(TextStyle::Heading, FontId::new(22.0, Proportional));
-        s.text_styles.insert(TextStyle::Body, FontId::new(14.0, Proportional));
-        s.text_styles.insert(TextStyle::Button, FontId::new(14.0, Proportional));
-        s.text_styles.insert(TextStyle::Small, FontId::new(12.0, Proportional));
+        s.spacing.button_padding = egui::vec2(14.0, 8.0);
+        s.spacing.interact_size.y = 36.0;
+        s.spacing.slider_width = 280.0;
+        s.spacing.window_margin = egui::Margin::same(20);
+        s.spacing.menu_margin = egui::Margin::same(6);
+        s.spacing.icon_width = 18.0;
+        s.spacing.icon_width_inner = 10.0;
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
+        use egui::TextStyle;
+        s.text_styles.insert(TextStyle::Heading, FontId::new(22.0, FontFamily::Name(HEAVY.into())));
+        s.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+        s.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Name(BOLD.into())));
+        s.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
     });
 }
 
-/// Filled green call-to-action button.
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
+        fonts.font_data.insert(name.into(), std::sync::Arc::new(FontData::from_static(bytes)));
+    };
+    add(&mut fonts, "inter-medium", include_bytes!("../assets/fonts/Inter-Medium.ttf"));
+    add(&mut fonts, "inter-bold", include_bytes!("../assets/fonts/Inter-Bold.ttf"));
+    add(&mut fonts, "inter-extrabold", include_bytes!("../assets/fonts/Inter-ExtraBold.ttf"));
+    // Keep egui's own fonts behind Inter for symbols Inter lacks.
+    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let family = |first: &str| std::iter::once(first.to_string()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
+    fonts.families.insert(FontFamily::Proportional, family("inter-medium"));
+    fonts.families.insert(FontFamily::Name(BOLD.into()), family("inter-bold"));
+    fonts.families.insert(FontFamily::Name(HEAVY.into()), family("inter-extrabold"));
+    ctx.set_fonts(fonts);
+}
+
+/// Bold white text (titles, names).
+pub fn bold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).family(FontFamily::Name(BOLD.into())).size(size).color(HEADING)
+}
+
+/// Extra-bold page heading.
+pub fn heading(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).family(FontFamily::Name(HEAVY.into())).size(size).color(HEADING)
+}
+
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// Green call-to-action button.
 pub fn primary(ui: &mut Ui, text: &str, height: f32, enabled: bool) -> Response {
-    let b =
-        egui::Button::new(RichText::new(text).color(ON_ACCENT).strong().size(if height >= 48.0 { 17.0 } else { 14.0 }))
-            .fill(ACCENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(if height >= 48.0 { 12 } else { 9 }))
-            .min_size(Vec2::new(0.0, height));
-    ui.add_enabled(enabled, b)
+    let b = egui::Button::new(RichText::new(text).color(ON_BRAND).font(bold_font(if height >= 44.0 {
+        16.0
+    } else {
+        14.0
+    })))
+    .fill(if enabled { BRAND } else { BRAND_BG })
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(12))
+    .min_size(Vec2::new(0.0, height));
+    let r = ui.add_enabled(enabled, b);
+    if enabled {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
 }
 
-/// Quiet button on a surface.
+/// Standard gray button.
 pub fn secondary(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    ui.add_enabled(enabled, egui::Button::new(text).min_size(Vec2::new(0.0, 36.0)))
+    let r = ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(text).color(HEADING).font(bold_font(14.0)))
+            .fill(BUTTON)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(12))
+            .min_size(Vec2::new(0.0, 36.0)),
+    );
+    if enabled {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
 }
 
-/// Tinted button (e.g. "Update all").
+/// Button tinted with a status color (e.g. "Update all").
 pub fn tinted(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, enabled: bool) -> Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).color(fg).strong())
+        egui::Button::new(RichText::new(text).color(fg).font(bold_font(14.0)))
             .fill(bg)
             .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(12))
             .min_size(Vec2::new(0.0, 36.0)),
     )
 }
 
+/// Small rounded tag.
 pub fn badge(ui: &mut Ui, text: impl Into<String>, fg: Color32, bg: Color32) {
-    egui::Frame::new().fill(bg).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(8, 3)).show(
-        ui,
-        |ui| {
-            ui.label(RichText::new(text.into()).color(fg).size(12.0));
-        },
-    );
-}
-
-pub fn chip(ui: &mut Ui, text: impl Into<String>) {
-    badge(ui, text, TEXT2, CHIP);
-}
-
-/// Card container.
-pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(egui::Margin::same(14))
+        .fill(bg)
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(egui::Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text.into()).color(fg).font(bold_font(12.0)));
+        });
+}
+
+/// Neutral tag (loader, version, category).
+pub fn chip(ui: &mut Ui, text: impl Into<String>) {
+    badge(ui, text, SECONDARY, BUTTON);
+}
+
+/// Raised card.
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    card_with(ui, RAISED, add)
+}
+
+pub fn card_with<R>(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| ui.vertical(add).inner)
 }
 
-/// Stable, pleasant tile color from a name.
-pub fn tile_color(name: &str) -> Color32 {
-    const PALETTE: [Color32; 10] = [
-        Color32::from_rgb(0x2B, 0x4C, 0x7E),
-        Color32::from_rgb(0x2F, 0x5A, 0x3E),
-        Color32::from_rgb(0x6B, 0x4A, 0x23),
-        Color32::from_rgb(0x5A, 0x2E, 0x4C),
-        Color32::from_rgb(0x3D, 0x3A, 0x6B),
-        Color32::from_rgb(0x2B, 0x6B, 0x8C),
-        Color32::from_rgb(0x7A, 0x3A, 0x3A),
-        Color32::from_rgb(0x3E, 0x7A, 0x3A),
-        Color32::from_rgb(0x5B, 0x3C, 0x8C),
-        Color32::from_rgb(0x4A, 0x3B, 0x2A),
-    ];
-    let h = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    PALETTE[(h as usize) % PALETTE.len()]
-}
-
-/// Square icon: the image if loaded, otherwise a colored tile with a letter.
+/// Square icon: the image if loaded, otherwise a neutral tile with a letter.
 pub fn tile(ui: &mut Ui, size: f32, name: &str, icon: Option<&TextureHandle>) -> Response {
-    let radius = (size * 0.22).round() as u8;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    match icon {
-        Some(tex) => {
-            egui::Image::new(tex).corner_radius(CornerRadius::same(radius)).paint_at(ui, rect);
-        }
-        None => {
-            ui.painter().rect_filled(rect, CornerRadius::same(radius), tile_color(name));
-            let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase()).unwrap_or('?');
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                letter,
-                FontId::proportional(size * 0.42),
-                Color32::from_rgb(0xF2, 0xF3, 0xF5),
-            );
-        }
-    }
+    paint_tile(ui, rect, name, icon);
     resp
 }
 
-/// iOS-style on/off switch.
+pub fn paint_tile(ui: &Ui, rect: Rect, name: &str, icon: Option<&TextureHandle>) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let size = rect.width();
+    let radius = CornerRadius::same((size * 0.22).clamp(6.0, 24.0) as u8);
+    match icon {
+        Some(tex) => {
+            ui.painter().rect_filled(rect, radius, BUTTON);
+            egui::Image::new(tex).corner_radius(radius).paint_at(ui, rect);
+        }
+        None => {
+            ui.painter().rect_filled(rect, radius, BUTTON);
+            let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase()).unwrap_or('?');
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, bold_font(size * 0.42), SECONDARY);
+        }
+    }
+}
+
+/// On/off switch.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
-    let size = Vec2::new(40.0, 22.0);
+    let size = Vec2::new(44.0, 24.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -187,12 +245,13 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     }
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-        let bg = lerp(Color32::from_rgb(0x3A, 0x3F, 0x47), ACCENT, t);
-        ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
-        let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-        ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::from_rgb(0xF2, 0xF3, 0xF5));
+        let bg = lerp(BUTTON_HOVER, BRAND, t);
+        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+        let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+        let knob = lerp(TEXT, Color32::BLACK, t);
+        ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8.0, knob);
     }
-    resp.on_hover_text(if *on { "Enabled" } else { "Disabled" })
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if *on { "Enabled" } else { "Disabled" })
 }
 
 fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -200,80 +259,83 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
-/// Segmented control; returns true if the value changed.
+/// Pill navigation tabs (Modrinth-style): the selected tab is a green pill.
+/// Returns true if the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
-    egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(3))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+    egui::Frame::new().fill(RAISED).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::same(4)).show(
+        ui,
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.horizontal(|ui| {
                 for (v, label) in options {
                     let sel = *value == *v;
-                    let text = RichText::new(*label).color(if sel { TEXT } else { MUTED });
-                    let b = egui::Button::new(if sel { text.strong() } else { text })
-                        .fill(if sel { Color32::from_rgb(0x2A, 0x2E, 0x36) } else { Color32::TRANSPARENT })
+                    let text = RichText::new(*label).font(bold_font(14.0)).color(if sel { BRAND } else { TEXT });
+                    let b = egui::Button::new(text)
+                        .fill(if sel { BRAND_BG } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE)
-                        .min_size(Vec2::new(0.0, 30.0));
-                    if ui.add(b).clicked() && !sel {
+                        .corner_radius(CornerRadius::same(255))
+                        .min_size(Vec2::new(0.0, 32.0));
+                    let r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.clicked() && !sel {
                         *value = *v;
                         changed = true;
                     }
                 }
             });
-        });
+        },
+    );
     changed
 }
 
-/// Underlined tab strip.
-pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, String)]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 26.0;
-        for (v, label) in options {
-            let sel = *value == *v;
-            let text = RichText::new(label).size(14.0).color(if sel { TEXT } else { MUTED });
-            let resp = ui.add(egui::Label::new(if sel { text.strong() } else { text }).sense(Sense::click()));
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if sel {
-                let r = resp.rect;
-                ui.painter().rect_filled(
-                    Rect::from_min_max(
-                        egui::pos2(r.left(), r.bottom() + 8.0),
-                        egui::pos2(r.right(), r.bottom() + 10.0),
-                    ),
-                    CornerRadius::same(1),
-                    ACCENT,
-                );
-            }
-            if resp.clicked() {
-                *value = *v;
-            }
-        }
-    });
+/// Same pill navigation, for owned labels (counts etc.).
+pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, String)]) -> bool {
+    let refs: Vec<(T, &str)> = options.iter().map(|(v, s)| (*v, s.as_str())).collect();
+    segmented(ui, value, &refs)
+}
+
+/// Small filter pill; returns true when clicked.
+pub fn pill(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let text = RichText::new(label).font(bold_font(13.0)).color(if selected { BRAND } else { TEXT });
+    let b = egui::Button::new(text)
+        .fill(if selected { BRAND_BG } else { BUTTON })
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(255))
+        .min_size(Vec2::new(0.0, 30.0));
+    ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Icons drawn with the painter, so we don't need an icon font.
 #[derive(Clone, Copy)]
 pub enum Glyph {
-    Grid,
+    Home,
+    Library,
+    Compass,
+    Plus,
     Search,
     Gear,
     Folder,
     Play,
     Dots,
+    Download,
+    Update,
+    User,
 }
 
 pub fn glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
     let p = ui.painter();
-    let s = Stroke::new(1.8, color);
-    let c = rect.center();
     let u = rect.width() / 24.0;
+    let s = Stroke::new((2.0 * u).max(1.4), color);
+    let c = rect.center();
     let pt = |x: f32, y: f32| egui::pos2(rect.left() + x * u, rect.top() + y * u);
+    let line = |pts: &[(f32, f32)]| egui::Shape::line(pts.iter().map(|&(x, y)| pt(x, y)).collect(), s);
     match g {
-        Glyph::Grid => {
+        Glyph::Home => {
+            p.add(line(&[(3.0, 10.5), (12.0, 3.0), (21.0, 10.5)]));
+            p.add(line(&[(5.5, 9.0), (5.5, 21.0), (18.5, 21.0), (18.5, 9.0)]));
+            p.add(line(&[(10.0, 21.0), (10.0, 14.5), (14.0, 14.5), (14.0, 21.0)]));
+        }
+        Glyph::Library => {
             for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
                 p.rect_stroke(
                     Rect::from_min_size(pt(x, y), Vec2::splat(7.0 * u)),
@@ -283,115 +345,140 @@ pub fn glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
                 );
             }
         }
+        Glyph::Compass => {
+            p.circle_stroke(c, 9.5 * u, s);
+            p.add(egui::Shape::convex_polygon(
+                vec![pt(16.2, 7.8), pt(13.4, 13.4), pt(7.8, 16.2), pt(10.6, 10.6)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Glyph::Plus => {
+            p.line_segment([pt(12.0, 4.0), pt(12.0, 20.0)], s);
+            p.line_segment([pt(4.0, 12.0), pt(20.0, 12.0)], s);
+        }
         Glyph::Search => {
-            p.circle_stroke(pt(11.0, 11.0), 7.0 * u, s);
-            p.line_segment([pt(16.5, 16.5), pt(21.0, 21.0)], s);
+            p.circle_stroke(pt(10.5, 10.5), 6.5 * u, s);
+            p.line_segment([pt(15.5, 15.5), pt(20.5, 20.5)], s);
         }
         Glyph::Gear => {
-            p.circle_stroke(c, 3.2 * u, s);
+            p.circle_stroke(c, 3.0 * u, s);
             p.circle_stroke(c, 7.0 * u, s);
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::TAU / 8.0;
                 let d = Vec2::angled(a);
-                p.line_segment([c + d * 7.0 * u, c + d * 9.5 * u], Stroke::new(2.6, color));
+                p.line_segment([c + d * 7.0 * u, c + d * 9.8 * u], Stroke::new(3.0 * u, color));
             }
         }
         Glyph::Folder => {
-            let pts = vec![
-                pt(3.0, 6.0),
-                pt(9.0, 6.0),
-                pt(11.0, 8.0),
-                pt(21.0, 8.0),
-                pt(21.0, 19.0),
-                pt(3.0, 19.0),
-                pt(3.0, 6.0),
-            ];
-            p.add(egui::Shape::line(pts, s));
+            p.add(line(&[(3.0, 6.0), (9.0, 6.0), (11.0, 8.0), (21.0, 8.0), (21.0, 19.0), (3.0, 19.0), (3.0, 6.0)]));
         }
         Glyph::Play => {
             p.add(egui::Shape::convex_polygon(vec![pt(7.0, 4.0), pt(20.0, 12.0), pt(7.0, 20.0)], color, Stroke::NONE));
         }
         Glyph::Dots => {
-            for x in [5.0, 12.0, 19.0] {
-                p.circle_filled(pt(x, 12.0), 1.8 * u, color);
+            for y in [5.0, 12.0, 19.0] {
+                p.circle_filled(pt(12.0, y), 1.9 * u, color);
             }
+        }
+        Glyph::Download => {
+            p.line_segment([pt(12.0, 3.0), pt(12.0, 15.0)], s);
+            p.add(line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]));
+            p.add(line(&[(4.0, 17.0), (4.0, 21.0), (20.0, 21.0), (20.0, 17.0)]));
+        }
+        Glyph::Update => {
+            p.line_segment([pt(12.0, 20.0), pt(12.0, 5.0)], s);
+            p.add(line(&[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]));
+        }
+        Glyph::User => {
+            p.circle_stroke(pt(12.0, 8.0), 4.0 * u, s);
+            p.add(line(&[(4.0, 21.0), (5.0, 17.0), (8.0, 14.5), (16.0, 14.5), (19.0, 17.0), (20.0, 21.0)]));
         }
     }
 }
 
-/// Square icon-only button with a painted glyph.
-pub fn icon_button(ui: &mut Ui, g: Glyph, size: f32, selected: bool, tooltip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+/// Round navigation button with a painted glyph.
+pub fn nav_button(ui: &mut Ui, g: Glyph, selected: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
     let resp = resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let bg = if selected {
-        SURFACE2
+        BUTTON
     } else if resp.hovered() {
-        Color32::from_rgb(0x18, 0x1B, 0x20)
+        RAISED
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
     let color = if selected {
-        ACCENT
+        BRAND
     } else if resp.hovered() {
+        HEADING
+    } else {
         TEXT
-    } else {
-        MUTED
     };
-    glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(22.0)), g, color);
+    glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), g, color);
     resp
 }
 
-/// Bordered square button with a glyph (folder, more...).
-pub fn square_button(ui: &mut Ui, g: Glyph, tooltip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+/// Filled square icon button (settings, folder, more...).
+pub fn icon_button(ui: &mut Ui, g: Glyph, size: f32, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let resp = resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(12),
-        if resp.hovered() { CHIP } else { SURFACE2 },
-        Stroke::new(1.0, Color32::from_rgb(0x2C, 0x30, 0x38)),
-        egui::StrokeKind::Inside,
-    );
-    glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), g, TEXT2);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), if resp.hovered() { BUTTON_HOVER } else { BUTTON });
+    glyph(ui, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.45)), g, HEADING);
     resp
 }
 
-/// Big green Play button with a triangle.
+/// Green Play button with a triangle.
 pub fn play_button(ui: &mut Ui, height: f32, label: &str, enabled: bool) -> Response {
-    let font = FontId::proportional(if height >= 52.0 {
-        18.0
-    } else if height >= 40.0 {
-        15.0
-    } else {
-        13.0
-    });
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, ON_ACCENT);
-    let icon = height * 0.36;
-    let w = galley.size().x + icon + height * 0.9 + 8.0;
+    let font = bold_font(if height >= 44.0 { 16.0 } else { 14.0 });
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, ON_BRAND);
+    let icon = height * 0.38;
+    let w = galley.size().x + icon + height * 0.8 + 6.0;
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(w, height), if enabled { Sense::click() } else { Sense::hover() });
     let fill = if !enabled {
-        Color32::from_rgb(0x2A, 0x4A, 0x3B)
+        BRAND_BG
     } else if resp.hovered() {
-        ACCENT_HOVER
+        BRAND_HOVER
     } else {
-        ACCENT
+        BRAND
     };
-    ui.painter().rect_filled(rect, CornerRadius::same((height * 0.23) as u8), fill);
-    let start = rect.center().x - (icon + 8.0 + galley.size().x) / 2.0;
+    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+    let start = rect.center().x - (icon + 6.0 + galley.size().x) / 2.0;
     glyph(
         ui,
         Rect::from_min_size(egui::pos2(start, rect.center().y - icon / 2.0), Vec2::splat(icon)),
         Glyph::Play,
-        ON_ACCENT,
+        ON_BRAND,
     );
-    ui.painter().galley(egui::pos2(start + icon + 8.0, rect.center().y - galley.size().y / 2.0), galley, ON_ACCENT);
+    ui.painter().galley(egui::pos2(start + icon + 6.0, rect.center().y - galley.size().y / 2.0), galley, ON_BRAND);
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
     }
+}
+
+/// Round green play button drawn over an icon (library cards on hover).
+pub fn play_overlay(ui: &Ui, center: egui::Pos2, radius: f32, hovered: bool) {
+    ui.painter().circle_filled(center, radius, if hovered { BRAND_HOVER } else { BRAND });
+    let r = radius * 0.9;
+    glyph(ui, Rect::from_center_size(center + Vec2::new(r * 0.08, 0.0), Vec2::splat(r)), Glyph::Play, ON_BRAND);
+}
+
+/// Text input with a search glyph inside it.
+pub fn search_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(RichText::new(hint).color(FAINT))
+            .desired_width(width)
+            .margin(egui::Margin { left: 38, right: 12, top: 10, bottom: 10 })
+            .background_color(RAISED),
+    );
+    let g = Rect::from_min_size(egui::pos2(r.rect.left() + 13.0, r.rect.center().y - 8.0), Vec2::splat(16.0));
+    glyph(ui, g, Glyph::Search, SECONDARY);
+    r
 }
 
 pub fn human(n: u64) -> String {

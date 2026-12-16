@@ -73,6 +73,12 @@ fn cache_path(url: &str) -> std::path::PathBuf {
 }
 
 fn load(url: &str) -> Option<ColorImage> {
+    // A picture on disk (e.g. a custom CurseForge instance image).
+    if !url.starts_with("http") {
+        let img = image::open(url).ok()?.thumbnail(SIZE, SIZE).to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        return Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()));
+    }
     let path = cache_path(url);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,

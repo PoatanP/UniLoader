@@ -26,6 +26,8 @@ pub enum Outcome {
         note: Option<String>,
     },
     Refreshed(Instance),
+    /// Popular modpacks for the Home page.
+    HomePacks(Vec<uniloader_core::catalog::Hit>),
     Versions(Vec<String>),
     Adopted {
         dirs: Vec<PathBuf>,

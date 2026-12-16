@@ -1,7 +1,7 @@
 //! One catalogue over CurseForge and Modrinth: search both, install from
 //! either, and check installed mods for updates.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::curseforge::api::{self as cf, CurseForge};
 use crate::error::{Error, Result};
@@ -645,6 +645,22 @@ pub fn unique_dir(root: &std::path::Path, name: &str) -> std::path::PathBuf {
 /// anything changed. Failures are ignored: this is cosmetic.
 pub fn fetch_metadata(inst: &mut Instance, cf_key: Option<&str>) -> bool {
     let mut changed = false;
+    // 1. Icons the CurseForge app already recorded (no API key needed).
+    let thumbs = crate::curseforge::instance_import::thumbnails(&inst.dir);
+    if inst.meta.icon_url.as_deref().is_none_or(str::is_empty) {
+        if let Some(icon) = thumbs.instance {
+            inst.meta.icon_url = Some(icon);
+            changed = true;
+        }
+    }
+    for m in inst.meta.mods.iter_mut() {
+        if m.icon_url.as_deref().is_none_or(str::is_empty) {
+            if let Some(url) = thumbs.mods.get(&m.file_name) {
+                m.icon_url = Some(url.clone());
+                changed = true;
+            }
+        }
+    }
     let mr_ids: Vec<String> = inst
         .meta
         .mods
@@ -700,6 +716,48 @@ pub fn fetch_metadata(inst: &mut Instance, cf_key: Option<&str>) -> bool {
             if let crate::instance::Origin::CurseForgePack { project_id: Some(id), .. } = inst.meta.origin {
                 if let Ok(m) = api.get_mod(id) {
                     inst.meta.icon_url = Some(m.logo.and_then(|l| l.thumbnail_url).unwrap_or_default());
+                    changed = true;
+                }
+            }
+        }
+    }
+    // 3. Anything still without an icon (no CurseForge key, files added by
+    // hand): look the jar up on Modrinth by its hash.
+    let missing: Vec<(usize, String)> = inst
+        .meta
+        .mods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.icon_url.is_none())
+        .filter_map(|(i, m)| {
+            let path = inst.dir.join("mods").join(if m.enabled {
+                m.file_name.clone()
+            } else {
+                format!("{}.disabled", m.file_name)
+            });
+            crate::http::sha1_file(&path).ok().map(|h| (i, h))
+        })
+        .collect();
+    let mut by_project: HashMap<String, Vec<usize>> = HashMap::new();
+    for chunk in missing.chunks(200) {
+        let hashes: Vec<String> = chunk.iter().map(|(_, h)| h.clone()).collect();
+        let Ok(found) = Modrinth::versions_by_sha1(&hashes) else { continue };
+        for (i, h) in chunk {
+            if let Some(v) = found.get(h) {
+                by_project.entry(v.project_id.clone()).or_default().push(*i);
+            }
+        }
+    }
+    let ids: Vec<String> = by_project.keys().cloned().collect();
+    for chunk in ids.chunks(100) {
+        if let Ok(projects) = Modrinth::projects(chunk) {
+            for p in projects {
+                for &i in by_project.get(&p.id).into_iter().flatten() {
+                    let m = &mut inst.meta.mods[i];
+                    if m.display_name.is_none() {
+                        m.display_name = Some(p.title.clone());
+                    }
+                    m.icon_url = Some(p.icon_url.clone().unwrap_or_default());
                     changed = true;
                 }
             }

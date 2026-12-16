@@ -28,13 +28,15 @@ fn main() {
     std::env::set_var("HOME", &tmp);
     seed(&tmp);
 
-    for view in ["library", "instance", "browse", "settings"] {
+    for view in ["home", "library", "instance", "browse", "settings"] {
         let ctx = egui::Context::default();
         let mut app = uniloader_ui::app::App::new(&ctx);
         app.demo(view, sample_hits());
         let mut textures: HashMap<TextureId, Tex> = HashMap::new();
         let mut prims = Vec::new();
-        for frame in 0..4 {
+        for frame in 0..6 {
+            // Give the icon loader threads time to finish.
+            std::thread::sleep(std::time::Duration::from_millis(250));
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(W as f32, H as f32))),
                 time: Some(frame as f64 * 0.5),
@@ -70,7 +72,7 @@ fn main() {
 }
 
 fn raster(prims: &[ClippedPrimitive], textures: &HashMap<TextureId, Tex>) -> Vec<u8> {
-    let mut fb = vec![[0x12u8, 0x14, 0x18, 255]; W * H];
+    let mut fb = vec![[0x16u8, 0x18, 0x1C, 255]; W * H];
     for p in prims {
         let Primitive::Mesh(mesh) = &p.primitive else { continue };
         let Some(tex) = textures.get(&mesh.texture_id) else { continue };
@@ -199,7 +201,7 @@ fn seed(tmp: &std::path::Path) {
                 display_name: display,
                 source: src,
                 enabled: on,
-                icon_url: None,
+                icon_url: (src_is_known(&title)).then(|| make_icon(title)),
             });
         }
         let inst = Instance {
@@ -213,7 +215,7 @@ fn seed(tmp: &std::path::Path) {
                 memory_mb: (n == 0).then_some(8192),
                 java_args: None,
                 java_path: None,
-                icon_url: None,
+                icon_url: (n % 3 != 2).then(|| make_icon(name)),
                 last_played: Some(now - [7200, 90_000, 260_000, 700_000, 1_400_000, 3_000_000][n]),
             },
         };
@@ -232,7 +234,7 @@ fn sample_hits() -> Vec<Hit> {
         summary: summary.into(),
         author: author.into(),
         downloads,
-        icon_url: None,
+        icon_url: Some(make_icon(title)),
         page_url: String::new(),
     };
     vec![
@@ -263,4 +265,43 @@ fn sample_hits() -> Vec<Hit> {
         h(Source::Modrinth, "Create: Storage", "Storage blocks that fit the Create style", "MrSterner", 1_200_000),
         h(Source::CurseForge, "Dank Storage", "Portable storage with huge stacks", "tfarecnim", 14_100_000),
     ]
+}
+
+fn src_is_known(title: &str) -> bool {
+    !title.ends_with(".jar")
+}
+
+/// A distinct sample icon per name: a two-color gradient with a simple shape.
+fn make_icon(name: &str) -> String {
+    let dir = std::env::temp_dir().join("uniloader-shots").join("icons");
+    std::fs::create_dir_all(&dir).unwrap();
+    let h = name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let hue = |k: u32| {
+        let x = ((h >> k) & 0xff) as f32 / 255.0 * 6.0;
+        let f = |o: f32| ((((x + o) % 6.0) - 3.0).abs() - 1.0).clamp(0.0, 1.0);
+        [f(0.0), f(4.0), f(2.0)]
+    };
+    let (a, b) = (hue(0), hue(8));
+    let shape = h % 3;
+    let img = image::RgbaImage::from_fn(96, 96, |x, y| {
+        let t = (x + y) as f32 / 190.0;
+        let mut c = [0u8; 4];
+        for i in 0..3 {
+            c[i] = ((a[i] * (1.0 - t) + b[i] * t) * 200.0 + 30.0) as u8;
+        }
+        c[3] = 255;
+        let (dx, dy) = (x as f32 - 48.0, y as f32 - 48.0);
+        let inside = match shape {
+            0 => dx * dx + dy * dy < 22.0 * 22.0,
+            1 => dx.abs() + dy.abs() < 28.0,
+            _ => dx.abs() < 20.0 && dy.abs() < 20.0,
+        };
+        if inside {
+            c = [240, 242, 245, 255];
+        }
+        image::Rgba(c)
+    });
+    let path = dir.join(format!("{h:08x}.png"));
+    img.save(&path).unwrap();
+    path.to_string_lossy().into_owned()
 }

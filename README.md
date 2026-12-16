@@ -59,3 +59,8 @@ push (see the `build` workflow artifacts).
 
 - `crates/uniloader-core`: instances, CurseForge/Modrinth clients, pack formats.
 - `crates/uniloader-app`: the egui desktop app.
+
+## Credits
+
+The interface follows the layout and colors of the open-source Modrinth app. UniLoader is not affiliated with Modrinth or CurseForge.
+The Inter typeface (`crates/uniloader-app/assets/fonts`) is © The Inter Project Authors, under the SIL Open Font License 1.1 (see `OFL.txt` there).

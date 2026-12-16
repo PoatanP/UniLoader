@@ -160,6 +160,42 @@ pub fn read_meta(dir: &Path) -> Result<InstanceMeta> {
     })
 }
 
+/// Icons recorded by the CurseForge app in `minecraftinstance.json`: the
+/// instance image (custom picture or modpack logo) and each addon's logo,
+/// keyed by the jar's file name. Works without an API key.
+#[derive(Debug, Default)]
+pub struct CfThumbnails {
+    pub instance: Option<String>,
+    pub mods: std::collections::HashMap<String, String>,
+}
+
+pub fn thumbnails(dir: &Path) -> CfThumbnails {
+    let mut out = CfThumbnails::default();
+    let Ok(v) = read_json::<serde_json::Value>(&dir.join(CF_INSTANCE_FILE)) else {
+        return out;
+    };
+    let s =
+        |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(String::from);
+    // A picture the user picked in the CurseForge app wins over the pack logo.
+    out.instance = s(&v, "profileImagePath")
+        .filter(|p| Path::new(p).is_file())
+        .or_else(|| v.get("installedModpack").and_then(|m| s(m, "thumbnailUrl")));
+    if let Some(addons) = v.get("installedAddons").and_then(|a| a.as_array()) {
+        for a in addons {
+            let Some(url) = s(a, "thumbnailUrl") else { continue };
+            let file = a.get("installedFile");
+            let name = s(a, "fileNameOnDisk")
+                .or_else(|| file.and_then(|f| s(f, "fileNameOnDisk")))
+                .or_else(|| file.and_then(|f| s(f, "fileName")));
+            if let Some(name) = name {
+                let base = name.strip_suffix(".disabled").unwrap_or(&name).to_string();
+                out.mods.insert(base, url);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +248,17 @@ mod tests {
         // Re-adopting keeps existing metadata.
         let again = adopt(&dir).unwrap();
         assert_eq!(again.meta.mods.len(), 3);
+    }
+
+    #[test]
+    fn reads_curseforge_thumbnails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let json = r#"{"name":"P","installedModpack":{"thumbnailUrl":"https://x/pack.png"},
+            "installedAddons":[{"addonID":1,"thumbnailUrl":"https://x/jei.png",
+              "installedFile":{"id":2,"fileNameOnDisk":"jei.jar.disabled"}}]}"#;
+        std::fs::write(tmp.path().join(CF_INSTANCE_FILE), json).unwrap();
+        let t = thumbnails(tmp.path());
+        assert_eq!(t.instance.as_deref(), Some("https://x/pack.png"));
+        assert_eq!(t.mods.get("jei.jar").map(String::as_str), Some("https://x/jei.png"));
     }
 }
