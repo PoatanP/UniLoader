@@ -67,7 +67,10 @@ pub fn set_shell_icon(frame: &eframe::Frame, icon: &egui::IconData) {
     unsafe {
         use windows::Win32::System::Com::*;
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let _ = window_props(h.hwnd.get(), &exe, &ico);
+        // A copy running from Temp mustn't become what pins relaunch.
+        if !uniloader_ui::install::running_from_temp() {
+            let _ = window_props(h.hwnd.get(), &exe, &ico);
+        }
         let changed = repoint_pinned(&exe, &ico);
         use windows::Win32::UI::Shell::*;
         for lnk in &changed {
@@ -136,8 +139,11 @@ unsafe fn window_props(hwnd: isize, exe: &std::path::Path, ico: &std::path::Path
     store.Commit()
 }
 
-/// Taskbar pins are shortcuts in the user's "User Pinned\TaskBar" folder.
-/// Point the ones that start UniLoader at the new icon.
+/// Taskbar pins are shortcuts under "User Pinned": TaskBar for classic
+/// pins, and ImplicitAppShortcuts\<id> for pins Windows 11 makes from the
+/// window's app id (that's the one the taskbar actually uses for us). Point
+/// UniLoader's at this exe and the new icon, so a pin made from an old or
+/// deleted copy is repaired too.
 unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) -> Vec<std::path::PathBuf> {
     use windows::core::{Interface, HSTRING};
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
@@ -146,15 +152,27 @@ unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) -> Vec<st
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
     let mut changed = Vec::new();
     let Some(appdata) = std::env::var_os("APPDATA") else { return changed };
-    let dir = std::path::Path::new(&appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-    let Ok(entries) = std::fs::read_dir(&dir) else { return changed };
+    let root = std::path::Path::new(&appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned");
+    // The Start menu shortcut shares the app id, so keep it in step too.
+    let mut links = vec![std::path::Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs\UniLoader.lnk")];
+    links.retain(|p| p.exists());
+    let mut dirs = vec![(root, 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && depth < 2 {
+                dirs.push((p, depth + 1));
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                links.push(p);
+            }
+        }
+    }
+    // A copy running from Temp (inside a zip) shouldn't become a pin's target.
+    let exe_is_lasting = !uniloader_ui::install::running_from_temp();
     let same =
         |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
-    for e in entries.flatten() {
-        let path = e.path();
-        if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
-            continue;
-        }
+    for path in links {
         let r: windows::core::Result<()> = (|| {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = link.cast()?;
@@ -168,12 +186,20 @@ unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) -> Vec<st
             if !(same(&target, exe) || id == APP_ID) {
                 return Ok(());
             }
+            let retarget = exe_is_lasting && !same(&target, exe);
             let mut cur = [0u16; 1024];
             let mut index = 0;
             if link.GetIconLocation(&mut cur, &mut index).is_ok() {
                 let len = cur.iter().position(|&c| c == 0).unwrap_or(cur.len());
-                if same(std::path::Path::new(&String::from_utf16_lossy(&cur[..len])), ico) && id == APP_ID {
+                if same(std::path::Path::new(&String::from_utf16_lossy(&cur[..len])), ico) && id == APP_ID && !retarget
+                {
                     return Ok(());
+                }
+            }
+            if retarget {
+                link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+                if let Some(dir) = exe.parent() {
+                    link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
                 }
             }
             link.SetIconLocation(&HSTRING::from(ico.as_os_str()), 0)?;
