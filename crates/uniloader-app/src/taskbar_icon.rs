@@ -48,7 +48,7 @@ fn make(img: &image::RgbaImage, size: u32) -> HICON {
 
 /// UniLoader's taskbar identity. Pinned shortcuts and the window share it,
 /// so Windows groups them and takes the icon from UniLoader.
-pub const APP_ID: &str = "PoatanP.UniLoader";
+pub const APP_ID: &str = uniloader_ui::APP_USER_MODEL_ID;
 
 /// Call before the window opens.
 pub fn set_process_app_id() {

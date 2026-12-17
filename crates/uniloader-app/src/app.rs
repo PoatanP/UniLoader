@@ -178,6 +178,8 @@ pub struct App {
     logo_part: Option<u8>,
     blur_edit: Option<f32>,
     theme_name: String,
+    /// Running from inside a zip (a Temp copy): offer to install.
+    from_temp: bool,
     theme_rename: Option<(u64, String)>,
     theme_logos: std::collections::HashMap<u64, (uniloader_core::instance::VisualStyle, egui::TextureHandle)>,
 }
@@ -266,6 +268,7 @@ impl App {
             logo_part: None,
             blur_edit: None,
             theme_name: String::new(),
+            from_temp: crate::install::running_from_temp(),
             theme_rename: None,
             theme_logos: Default::default(),
         };
@@ -3820,6 +3823,34 @@ impl App {
     }
 
     /// Draw one frame.
+    fn install_banner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Panel::top("install-banner")
+            .resizable(false)
+            .frame(egui::Frame::new().fill(t::ORANGE_BG()).inner_margin(Margin::symmetric(20, 10)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "UniLoader is running from inside a zip, so Windows will delete this copy. \
+                             Taskbar pins and shortcuts to it will break.",
+                        )
+                        .color(t::HEADING()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if t::secondary(ui, "Not now", true).clicked() {
+                            self.from_temp = false;
+                        }
+                        if t::primary(ui, "Install UniLoader", 34.0, true).clicked() {
+                            match crate::install::install_and_relaunch() {
+                                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                Err(e) => self.error(e),
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         for o in self.jobs.poll() {
@@ -3841,6 +3872,9 @@ impl App {
             }
         };
         let (chrome, page) = (see(t::CHROME(), 0.72), see(t::PAGE(), 0.5));
+        if self.from_temp {
+            self.install_banner(ui, &ctx);
+        }
         egui::Panel::left("nav")
             .exact_size(68.0)
             .resizable(false)

@@ -4279,6 +4279,7 @@ dependencies = [
  "rfd",
  "tao",
  "uniloader-core",
+ "windows",
  "windows-sys 0.52.0",
  "winresource",
  "wry",

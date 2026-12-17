@@ -25,6 +25,9 @@ Get `UniLoader-vX.Y.Z-windows-x64.exe` from the
 [latest release](https://github.com/PoatanP/UniLoader/releases/latest) and run
 it. There is no installer: it's one portable executable (a `.zip` with the
 readme and license is there too). `SHA256SUMS.txt` lists the checksums.
+Keep the .exe in a permanent folder before pinning it. If you open it straight
+from inside a zip, Windows runs a temporary copy, so UniLoader offers to install
+itself to `%LOCALAPPDATA%\Programs\UniLoader` with a Start menu shortcut.
 
 - **Needs:** Windows 10 or 11, 64-bit. The Microsoft sign-in window uses Edge
   WebView2, which Windows 10 and 11 already include.
