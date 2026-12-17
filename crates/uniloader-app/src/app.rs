@@ -2294,6 +2294,12 @@ impl App {
         }
     }
 
+    /// The window icon in the user's logo and colors, with a counter that
+    /// changes whenever the icon does.
+    pub fn window_icon(&self) -> Option<(u64, std::sync::Arc<egui::IconData>)> {
+        self.logo.icon.clone()
+    }
+
     fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         let p = &self.library.prefs;
         self.logo.texture(ctx, p.logo, p.custom_logo.as_deref(), t::BRAND(), p.logo_colors)

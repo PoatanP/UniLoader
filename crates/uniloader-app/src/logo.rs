@@ -130,6 +130,9 @@ fn to_color_image(img: &RgbaImage) -> ColorImage {
 pub struct Logo {
     key: Option<(LogoStyle, Option<PathBuf>, u32, u64, LogoColors)>,
     tex: Option<TextureHandle>,
+    /// The current window icon and a counter that goes up when it changes,
+    /// so the Windows taskbar icon can follow it.
+    pub icon: Option<(u64, std::sync::Arc<egui::IconData>)>,
 }
 
 impl Logo {
@@ -150,11 +153,10 @@ impl Logo {
         if self.key.as_ref() != Some(&key) {
             let img = image(style, custom, accent, colors);
             let small = image::imageops::resize(&img, 256, 256, image::imageops::FilterType::Lanczos3);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(egui::IconData {
-                rgba: small.as_raw().clone(),
-                width: 256,
-                height: 256,
-            }))));
+            let icon = std::sync::Arc::new(egui::IconData { rgba: small.as_raw().clone(), width: 256, height: 256 });
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon.clone())));
+            let generation = self.icon.as_ref().map_or(1, |(g, _)| g + 1);
+            self.icon = Some((generation, icon));
             let view = image::imageops::resize(&img, 128, 128, image::imageops::FilterType::Lanczos3);
             self.tex = Some(ctx.load_texture("uniloader-logo", to_color_image(&view), TextureOptions::LINEAR));
             self.key = Some(key);

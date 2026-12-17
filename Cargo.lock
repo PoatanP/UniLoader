@@ -4274,10 +4274,12 @@ dependencies = [
  "mp4",
  "open",
  "openh264",
+ "raw-window-handle",
  "resvg",
  "rfd",
  "tao",
  "uniloader-core",
+ "windows-sys 0.52.0",
  "winresource",
  "wry",
 ]

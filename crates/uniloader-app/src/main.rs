@@ -4,12 +4,30 @@ use uniloader_ui::app::App;
 
 #[cfg(windows)]
 mod sign_in_window;
+#[cfg(windows)]
+mod taskbar_icon;
 
-struct Native(App);
+struct Native {
+    app: App,
+    /// Which window icon the taskbar shows (see `App::window_icon`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    icon_shown: u64,
+}
 
 impl eframe::App for Native {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.0.draw(ui);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.draw(ui);
+        // egui only sets the window's small icon (title bar). The taskbar
+        // and Alt+Tab use the big one, which otherwise stays the .exe's.
+        #[cfg(windows)]
+        if let Some((generation, icon)) = self.app.window_icon() {
+            if generation != self.icon_shown {
+                taskbar_icon::set(frame, &icon);
+                self.icon_shown = generation;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = frame;
     }
 }
 
@@ -32,7 +50,11 @@ fn main() -> eframe::Result {
             .with_icon(startup_icon()),
         ..Default::default()
     };
-    eframe::run_native("UniLoader", options, Box::new(|cc| Ok(Box::new(Native(App::new(&cc.egui_ctx))))))
+    eframe::run_native(
+        "UniLoader",
+        options,
+        Box::new(|cc| Ok(Box::new(Native { app: App::new(&cc.egui_ctx), icon_shown: 0 }))),
+    )
 }
 
 /// The window icon from the first frame on, in the logo and colors the
