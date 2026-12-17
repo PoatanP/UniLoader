@@ -68,15 +68,22 @@ pub fn set_shell_icon(frame: &eframe::Frame, icon: &egui::IconData) {
         use windows::Win32::System::Com::*;
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = window_props(h.hwnd.get(), &exe, &ico);
-        repoint_pinned(&exe, &ico);
-        windows::Win32::UI::Shell::SHChangeNotify(
-            windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED,
-            windows::Win32::UI::Shell::SHCNF_IDLIST,
-            None,
-            None,
-        );
+        let changed = repoint_pinned(&exe, &ico);
+        use windows::Win32::UI::Shell::*;
+        for lnk in &changed {
+            let w = windows::core::HSTRING::from(lnk.as_os_str());
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(w.as_ptr() as *const _), None);
+        }
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        if !changed.is_empty() {
+            // The taskbar caches pinned icons; this built-in Windows tool
+            // makes it reload them without signing out.
+            refresh_icon_cache();
+        }
     }
 }
+
+const KEEP_OLD_ICONS: usize = 40;
 
 /// Saves the icon under a name that changes with its content, so Windows'
 /// icon cache can't keep showing an old one. Removes older copies.
@@ -99,11 +106,19 @@ fn write_ico(icon: &egui::IconData) -> Option<std::path::PathBuf> {
         let file = std::fs::File::create(&path).ok()?;
         IcoEncoder::new(file).encode_images(&frames).ok()?;
     }
-    for e in std::fs::read_dir(&dir).ok()?.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with("taskbar-") && n != name {
-            let _ = std::fs::remove_file(e.path());
-        }
+    // Explorer keeps using the icon file a pin was made with until it
+    // rereads the shortcut, and shows a blank icon if that file is gone.
+    // So old icons stay; only the oldest go once there are many.
+    let mut old: Vec<_> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("taskbar-") && e.file_name() != name.as_str())
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old.sort();
+    let extra = old.len().saturating_sub(KEEP_OLD_ICONS);
+    for (_, p) in old.into_iter().take(extra) {
+        let _ = std::fs::remove_file(p);
     }
     Some(path)
 }
@@ -123,15 +138,16 @@ unsafe fn window_props(hwnd: isize, exe: &std::path::Path, ico: &std::path::Path
 
 /// Taskbar pins are shortcuts in the user's "User Pinned\TaskBar" folder.
 /// Point the ones that start UniLoader at the new icon.
-unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) {
+unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) -> Vec<std::path::PathBuf> {
     use windows::core::{Interface, HSTRING};
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
-    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let mut changed = Vec::new();
+    let Some(appdata) = std::env::var_os("APPDATA") else { return changed };
     let dir = std::path::Path::new(&appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return changed };
     let same =
         |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
     for e in entries.flatten() {
@@ -152,13 +168,30 @@ unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) {
             if !(same(&target, exe) || id == APP_ID) {
                 return Ok(());
             }
+            let mut cur = [0u16; 1024];
+            let mut index = 0;
+            if link.GetIconLocation(&mut cur, &mut index).is_ok() {
+                let len = cur.iter().position(|&c| c == 0).unwrap_or(cur.len());
+                if same(std::path::Path::new(&String::from_utf16_lossy(&cur[..len])), ico) && id == APP_ID {
+                    return Ok(());
+                }
+            }
             link.SetIconLocation(&HSTRING::from(ico.as_os_str()), 0)?;
             store.SetValue(&PKEY_AppUserModel_ID, &wide(APP_ID)?)?;
             store.Commit()?;
-            file.Save(None, true)
+            file.Save(None, true)?;
+            changed.push(path.clone());
+            Ok(())
         })();
         let _ = r;
     }
+    changed
+}
+
+fn refresh_icon_cache() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
 /// A string property value of the type the shell expects (VT_LPWSTR).
