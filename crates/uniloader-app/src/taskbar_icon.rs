@@ -78,11 +78,6 @@ pub fn set_shell_icon(frame: &eframe::Frame, icon: &egui::IconData) {
             SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(w.as_ptr() as *const _), None);
         }
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
-        if !changed.is_empty() {
-            // The taskbar caches pinned icons; this built-in Windows tool
-            // makes it reload them without signing out.
-            refresh_icon_cache();
-        }
     }
 }
 
@@ -212,12 +207,6 @@ unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) -> Vec<st
         let _ = r;
     }
     changed
-}
-
-fn refresh_icon_cache() {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("ie4uinit.exe").arg("-show").creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
 /// A string property value of the type the shell expects (VT_LPWSTR).
