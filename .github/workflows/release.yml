@@ -26,6 +26,7 @@ jobs:
       - run: cargo test -p uniloader-core
       - run: cargo build --release -p uniloader
       - name: Package
+        id: pkg
         shell: pwsh
         run: |
           $tag = "${{ inputs.tag || github.ref_name }}"
@@ -36,12 +37,22 @@ jobs:
           Copy-Item README.md, LICENSE, CHANGELOG.md pkg/
           Compress-Archive -Path pkg/* -DestinationPath "dist/UniLoader-$tag-windows-x64.zip"
           Get-FileHash dist/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii dist/SHA256SUMS.txt
-          # Release notes: this version's section of the changelog.
-          $notes = (Get-Content CHANGELOG.md -Raw) -split "(?m)^## " | Where-Object { $_ -match "^$($tag.TrimStart('v')) " } | Select-Object -First 1
-          ("## " + $notes).Trim() | Out-File -Encoding utf8 notes.md
+          # Title and notes: .github/release-notes/<tag>.md when it exists
+          # (first line "# Title"), otherwise this version's changelog section.
+          $file = ".github/release-notes/$tag.md"
+          if (Test-Path $file) {
+            $lines = Get-Content $file
+            $title = $lines[0] -replace '^#\s*', ''
+            ($lines | Select-Object -Skip 1) -join "`n" | ForEach-Object { $_.Trim() } | Out-File -Encoding utf8 notes.md
+          } else {
+            $title = "UniLoader $tag"
+            $notes = (Get-Content CHANGELOG.md -Raw) -split "(?m)^## " | Where-Object { $_ -match "^$($tag.TrimStart('v')) " } | Select-Object -First 1
+            ("## " + $notes).Trim() | Out-File -Encoding utf8 notes.md
+          }
+          "title=$title" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          name: UniLoader ${{ inputs.tag || github.ref_name }}
+          name: ${{ steps.pkg.outputs.title }}
           body_path: notes.md
           files: dist/*
