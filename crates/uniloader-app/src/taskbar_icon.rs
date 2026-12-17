@@ -69,7 +69,9 @@ pub fn set_shell_icon(frame: &eframe::Frame, icon: &egui::IconData) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // A copy running from Temp mustn't become what pins relaunch.
         if !uniloader_ui::install::running_from_temp() {
-            let _ = window_props(h.hwnd.get(), &exe, &ico);
+            if let Err(e) = window_props(h.hwnd.get(), &exe, &ico) {
+                log(&format!("couldn't set the window's relaunch icon: {e}"));
+            }
         }
         let changed = repoint_pinned(&exe, &ico);
         use windows::Win32::UI::Shell::*;
@@ -201,10 +203,14 @@ unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) -> Vec<st
             store.SetValue(&PKEY_AppUserModel_ID, &wide(APP_ID)?)?;
             store.Commit()?;
             file.Save(None, true)?;
+            log(&format!("updated {} -> {}", path.display(), ico.display()));
             changed.push(path.clone());
             Ok(())
         })();
-        let _ = r;
+        match r {
+            Ok(()) => {}
+            Err(e) => log(&format!("couldn't update {}: {e}", path.display())),
+        }
     }
     changed
 }
@@ -216,4 +222,18 @@ unsafe fn wide(s: &str) -> windows::core::Result<windows::Win32::System::Com::St
     let mut out = PROPVARIANT::default();
     PropVariantChangeType(&mut out, &bstr, PROPVAR_CHANGE_FLAGS(0), windows::Win32::System::Variant::VT_LPWSTR)?;
     Ok(out)
+}
+
+/// Notes on taskbar icon updates in %APPDATA%\UniLoader\taskbar.log, for
+/// diagnosing pins that don't follow the chosen colors.
+fn log(msg: &str) {
+    use std::io::Write;
+    let path = uniloader_core::paths::data_dir().join("taskbar.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
 }

@@ -12,6 +12,13 @@ struct Native {
     /// Which window icon the taskbar shows (see `App::window_icon`).
     #[cfg_attr(not(windows), allow(dead_code))]
     icon_shown: u64,
+    /// Icon waiting to go to pins and shortcuts, and since when. Waiting
+    /// until the colors stop changing avoids rewriting shortcuts and icon
+    /// files on every frame of a color-wheel drag.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    shell_pending: Option<(u64, std::time::Instant)>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    shell_shown: u64,
 }
 
 impl eframe::App for Native {
@@ -23,8 +30,19 @@ impl eframe::App for Native {
         if let Some((generation, icon)) = self.app.window_icon() {
             if generation != self.icon_shown {
                 taskbar_icon::set(frame, &icon);
-                taskbar_icon::set_shell_icon(frame, &icon);
                 self.icon_shown = generation;
+                self.shell_pending = Some((generation, std::time::Instant::now()));
+            }
+            if let Some((g, since)) = self.shell_pending {
+                // The first icon goes out at once; later ones once settled.
+                let settle = if self.shell_shown == 0 { 0 } else { 800 };
+                if g == generation && since.elapsed().as_millis() >= settle {
+                    taskbar_icon::set_shell_icon(frame, &icon);
+                    self.shell_shown = g;
+                    self.shell_pending = None;
+                } else {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                }
             }
         }
         #[cfg(not(windows))]
@@ -56,7 +74,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "UniLoader",
         options,
-        Box::new(|cc| Ok(Box::new(Native { app: App::new(&cc.egui_ctx), icon_shown: 0 }))),
+        Box::new(|cc| {
+            Ok(Box::new(Native { app: App::new(&cc.egui_ctx), icon_shown: 0, shell_pending: None, shell_shown: 0 }))
+        }),
     )
 }
 
