@@ -45,3 +45,127 @@ fn make(img: &image::RgbaImage, size: u32) -> HICON {
     }
     unsafe { CreateIcon(0, size as i32, size as i32, 1, 32, and_mask.as_ptr(), bgra.as_ptr()) }
 }
+
+/// UniLoader's taskbar identity. Pinned shortcuts and the window share it,
+/// so Windows groups them and takes the icon from UniLoader.
+pub const APP_ID: &str = "PoatanP.UniLoader";
+
+/// Call before the window opens.
+pub fn set_process_app_id() {
+    use windows::core::HSTRING;
+    let _ = unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID)) };
+}
+
+/// Make the taskbar, pinned or not, use `icon`: save it as an .ico file,
+/// point the window's relaunch icon at it (Windows uses that when the app
+/// is pinned), and repoint taskbar shortcuts that are already pinned.
+pub fn set_shell_icon(frame: &eframe::Frame, icon: &egui::IconData) {
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let Some(ico) = write_ico(icon) else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    unsafe {
+        use windows::Win32::System::Com::*;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = window_props(h.hwnd.get(), &exe, &ico);
+        repoint_pinned(&exe, &ico);
+        windows::Win32::UI::Shell::SHChangeNotify(
+            windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED,
+            windows::Win32::UI::Shell::SHCNF_IDLIST,
+            None,
+            None,
+        );
+    }
+}
+
+/// Saves the icon under a name that changes with its content, so Windows'
+/// icon cache can't keep showing an old one. Removes older copies.
+fn write_ico(icon: &egui::IconData) -> Option<std::path::PathBuf> {
+    use image::codecs::ico::{IcoEncoder, IcoFrame};
+    use std::hash::{Hash, Hasher};
+    let img = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone())?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    icon.rgba.hash(&mut hasher);
+    let dir = uniloader_core::paths::data_dir().join("icons");
+    std::fs::create_dir_all(&dir).ok()?;
+    let name = format!("taskbar-{:016x}.ico", hasher.finish());
+    let path = dir.join(&name);
+    if !path.exists() {
+        let mut frames = Vec::new();
+        for size in [16u32, 24, 32, 48, 64, 256] {
+            let s = image::imageops::resize(&img, size, size, image::imageops::FilterType::Lanczos3);
+            frames.push(IcoFrame::as_png(s.as_raw(), size, size, image::ExtendedColorType::Rgba8).ok()?);
+        }
+        let file = std::fs::File::create(&path).ok()?;
+        IcoEncoder::new(file).encode_images(&frames).ok()?;
+    }
+    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with("taskbar-") && n != name {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    Some(path)
+}
+
+unsafe fn window_props(hwnd: isize, exe: &std::path::Path, ico: &std::path::Path) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Storage::EnhancedStorage::*;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    let store: IPropertyStore = SHGetPropertyStoreForWindow(HWND(hwnd as *mut _))?;
+    let exe = exe.display().to_string();
+    store.SetValue(&PKEY_AppUserModel_ID, &wide(APP_ID)?)?;
+    store.SetValue(&PKEY_AppUserModel_RelaunchCommand, &wide(&format!("\"{exe}\""))?)?;
+    store.SetValue(&PKEY_AppUserModel_RelaunchDisplayNameResource, &wide("UniLoader")?)?;
+    store.SetValue(&PKEY_AppUserModel_RelaunchIconResource, &wide(&format!("{},0", ico.display()))?)?;
+    store.Commit()
+}
+
+/// Taskbar pins are shortcuts in the user's "User Pinned\TaskBar" folder.
+/// Point the ones that start UniLoader at the new icon.
+unsafe fn repoint_pinned(exe: &std::path::Path, ico: &std::path::Path) {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let dir = std::path::Path::new(&appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let same =
+        |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
+    for e in entries.flatten() {
+        let path = e.path();
+        if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            continue;
+        }
+        let r: windows::core::Result<()> = (|| {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let file: IPersistFile = link.cast()?;
+            file.Load(&HSTRING::from(path.as_os_str()), STGM_READWRITE)?;
+            let mut buf = [0u16; 1024];
+            link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let target = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+            let store: IPropertyStore = link.cast()?;
+            let id = store.GetValue(&PKEY_AppUserModel_ID).map(|v| v.to_string()).unwrap_or_default();
+            if !(same(&target, exe) || id == APP_ID) {
+                return Ok(());
+            }
+            link.SetIconLocation(&HSTRING::from(ico.as_os_str()), 0)?;
+            store.SetValue(&PKEY_AppUserModel_ID, &wide(APP_ID)?)?;
+            store.Commit()?;
+            file.Save(None, true)
+        })();
+        let _ = r;
+    }
+}
+
+/// A string property value of the type the shell expects (VT_LPWSTR).
+unsafe fn wide(s: &str) -> windows::core::Result<windows::Win32::System::Com::StructuredStorage::PROPVARIANT> {
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantChangeType, PROPVARIANT, PROPVAR_CHANGE_FLAGS};
+    let bstr = PROPVARIANT::from(s);
+    let mut out = PROPVARIANT::default();
+    PropVariantChangeType(&mut out, &bstr, PROPVAR_CHANGE_FLAGS(0), windows::Win32::System::Variant::VT_LPWSTR)?;
+    Ok(out)
+}

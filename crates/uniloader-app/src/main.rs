@@ -23,6 +23,7 @@ impl eframe::App for Native {
         if let Some((generation, icon)) = self.app.window_icon() {
             if generation != self.icon_shown {
                 taskbar_icon::set(frame, &icon);
+                taskbar_icon::set_shell_icon(frame, &icon);
                 self.icon_shown = generation;
             }
         }
@@ -41,12 +42,14 @@ fn main() -> eframe::Result {
         #[cfg(not(windows))]
         std::process::exit(3);
     }
+    #[cfg(windows)]
+    taskbar_icon::set_process_app_id();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("UniLoader")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([820.0, 520.0])
-            .with_app_id("UniLoader")
+            .with_app_id("PoatanP.UniLoader")
             .with_icon(startup_icon()),
         ..Default::default()
     };
