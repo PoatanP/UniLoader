@@ -3805,6 +3805,11 @@ impl App {
 
     /// Headless design review only: custom colors and background.
     #[doc(hidden)]
+    /// For screenshots: the packs on the home page.
+    pub fn demo_home_packs(&mut self, packs: Vec<Hit>) {
+        self.home_packs = packs;
+    }
+
     /// For screenshots: recolor the logo's anvil and rings.
     pub fn demo_logo_colors(&mut self, anvil: [u8; 3], rings: [u8; 3], simple: bool) {
         use uniloader_core::instance::{LogoColors, LogoStyle};

@@ -39,15 +39,19 @@ itself to `%LOCALAPPDATA%\Programs\UniLoader` with a Start menu shortcut.
 
 ## Screenshots
 
-| Browse | Library |
+Real Modrinth mods and modpacks, shown in a few of the looks you can give UniLoader.
+
+| Browse (default) | Browse (sunset gradient, picture background) |
 | --- | --- |
-| ![Browse](docs/screenshots/browse.png) | ![Library](docs/screenshots/library.png) |
-| **Instance** | **Settings** |
-| ![Instance](docs/screenshots/instance.png) | ![Settings](docs/screenshots/settings.png) |
-| **Themes** | **Logo colors** |
+| ![Browse](docs/screenshots/browse.png) | ![Browse with a sunset look](docs/screenshots/browse-sunset.png) |
+| **Library (picture background, purple accent)** | **Instance (ocean gradient, recolored simple logo)** |
+| ![Library](docs/screenshots/library-bg.png) | ![Instance](docs/screenshots/instance-ocean.png) |
+| **Home (OLED, gold accent and logo)** | **Home (gradient accent and tint)** |
+| ![Home in gold](docs/screenshots/home-gold.png) | ![Home with gradients](docs/screenshots/home-grad.png) |
+| **Browse (light theme)** | **Instance (default)** |
+| ![Browse, light theme](docs/screenshots/browse-light.png) | ![Instance](docs/screenshots/instance.png) |
+| **Settings → Themes** | **Logo colors** |
 | ![Themes](docs/screenshots/settings-themes.png) | ![Logo colors](docs/screenshots/settings-logo.png) |
-| **Background picture** | **Gradients** |
-| ![Background](docs/screenshots/library-bg.png) | ![Gradients](docs/screenshots/home-grad.png) |
 
 ## What it does
 
@@ -130,6 +134,11 @@ The build lands in `target/release/uniloader.exe`. Run the core tests with
 ```
 cargo run -p uniloader --no-default-features --example screenshot -- screenshots
 ```
+
+It uses generated sample icons. For real ones, point `UNILOADER_SHOT_DATA` at a
+folder holding Modrinth search results (`mods.json`, `modpacks.json`,
+`storage.json`, straight from `api.modrinth.com/v2/search`) and their icons as
+`icons/<slug>.<ext>`.
 
 CI builds Windows on every push (the `build` workflow's artifact). Pushing a
 tag like `v0.2.0` runs the `release` workflow, which builds and publishes a

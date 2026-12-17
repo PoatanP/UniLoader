@@ -26,7 +26,9 @@ fn main() {
     let _ = std::fs::remove_dir_all(&tmp);
     std::env::set_var("XDG_DATA_HOME", tmp.join("data"));
     std::env::set_var("HOME", &tmp);
-    seed(&tmp);
+    let data = shot_data();
+    seed(&tmp, data.as_ref());
+    let hits = || data.as_ref().map_or_else(sample_hits, |d| d.storage.clone());
 
     for view in [
         "home",
@@ -46,20 +48,65 @@ fn main() {
         "settings-themes",
         "settings@logo",
         "settings@logosimple",
+        "instance@ocean",
+        "home@gold",
+        "browse@sunset",
     ] {
         let ctx = egui::Context::default();
         let mut app = uniloader_ui::app::App::new(&ctx);
         let base = match view.split_once('@') {
-            Some((v, "bg" | "grad" | "logo" | "logosimple")) => v,
-            _ => view,
+            Some((v, "bg" | "grad" | "logo" | "logosimple" | "ocean" | "sunset")) => v.to_string(),
+            // Gold is shown on the OLED theme.
+            Some((v, "gold")) => format!("{v}@oled"),
+            _ => view.to_string(),
         };
-        app.demo(base, sample_hits());
+        let base = base.as_str();
+        app.demo(base, hits());
+        if let Some(d) = &data {
+            // Skip packs whose text needs fonts UniLoader doesn't bundle.
+            let latin = |h: &&Hit| h.summary.chars().chain(h.title.chars()).all(|c| (c as u32) < 0x2000);
+            app.demo_home_packs(d.packs.iter().filter(latin).take(6).cloned().collect());
+        }
         if view.contains("@logo") {
             app.demo_logo_colors([0x3B, 0x82, 0xF6], [0x8B, 0x5C, 0xF6], view.ends_with("simple"));
         }
         if view.ends_with("@bg") {
             let colors = uniloader_ui::theme::Colors { accent: Some([0x8B, 0x5C, 0xF6]), ..Default::default() };
-            app.demo_style(colors, Some(make_backdrop()), 12.0);
+            app.demo_style(
+                colors,
+                Some(data.as_ref().and_then(|d| d.gallery.clone()).unwrap_or_else(make_backdrop)),
+                12.0,
+            );
+        }
+        if view.ends_with("@ocean") {
+            let colors = uniloader_ui::theme::Colors {
+                accent: Some([0x22, 0xD3, 0xEE]),
+                accent2: Some([0x3B, 0x82, 0xF6]),
+                tint: Some([0x0E, 0x3A, 0x5C]),
+                tint2: Some([0x0B, 0x5E, 0x6B]),
+            };
+            app.demo_style(colors, None, 0.0);
+            app.demo_logo_colors([0x22, 0xD3, 0xEE], [0x3B, 0x82, 0xF6], true);
+        }
+        if view.ends_with("@gold") {
+            let colors = uniloader_ui::theme::Colors { accent: Some([0xE4, 0xA9, 0x00]), ..Default::default() };
+            app.demo_style(colors, None, 0.0);
+            app.demo_logo_colors([0xE4, 0xA9, 0x00], [0xFF, 0xFF, 0xFF], false);
+        }
+        if view.ends_with("@sunset") {
+            let colors = uniloader_ui::theme::Colors {
+                accent: Some([0xFF, 0x5D, 0xA2]),
+                accent2: Some([0xFF, 0xA5, 0x3B]),
+                tint: Some([0x5B, 0x21, 0xB6]),
+                tint2: Some([0xD9, 0x2C, 0x8A]),
+            };
+            let bg = data.as_ref().and_then(|d| {
+                ["cobblemon-fabric-gallery.webp", "better-mc-fabric-bmc2-gallery.webp"]
+                    .iter()
+                    .filter_map(|n| d.gallery.as_ref()?.parent().map(|p| p.join(n)))
+                    .find(|p| p.exists())
+            });
+            app.demo_style(colors, Some(bg.unwrap_or_else(make_backdrop)), 6.0);
         }
         if view.ends_with("@grad") {
             let colors = uniloader_ui::theme::Colors {
@@ -72,7 +119,7 @@ fn main() {
         }
         let mut textures: HashMap<TextureId, Tex> = HashMap::new();
         let mut prims = Vec::new();
-        let frames = if view.ends_with("@bg") { 40 } else { 6 };
+        let frames = if view.ends_with("@bg") || view.ends_with("@sunset") { 40 } else { 6 };
         for frame in 0..frames {
             // Give the icon loader threads time to finish.
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -158,7 +205,7 @@ fn raster(prims: &[ClippedPrimitive], textures: &HashMap<TextureId, Tex>) -> Vec
     fb.into_iter().flatten().collect()
 }
 
-fn seed(tmp: &std::path::Path) {
+fn seed(tmp: &std::path::Path, data: Option<&ShotData>) {
     let root = tmp.join("instances");
     let mut lib = Library::open(uniloader_core::paths::data_dir().join("library.json")).unwrap();
     let packs: [(&str, &str, LoaderKind, &str, Origin, usize); 6] = [
@@ -226,12 +273,57 @@ fn seed(tmp: &std::path::Path) {
         ),
         ("my-tweaks.jar", "my-tweaks.jar", ModSource::Local, true),
     ];
+    // With real data: real pack names and icons, and popular mods.
+    let short = |t: &str| {
+        let t = t.split(" [").next().unwrap_or(t);
+        t.split(" - ").next().unwrap_or(t).trim().to_string()
+    };
+    let real_packs: Vec<(String, Option<String>)> =
+        data.map(|d| d.packs.iter().map(|h| (short(&h.title), h.icon_url.clone())).collect()).unwrap_or_default();
+    let real_mods: Vec<(String, String, Option<String>)> = data
+        .map(|d| {
+            d.mods.iter().map(|h| (h.title.clone(), format!("{}-mc{{MC}}.jar", h.slug), h.icon_url.clone())).collect()
+        })
+        .unwrap_or_default();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     for (n, (name, mc, kind, ver, origin, count)) in packs.into_iter().enumerate() {
+        let (name, pack_icon) = match real_packs.get(n).filter(|_| n < 5) {
+            Some((t, i)) => (t.clone(), i.clone()),
+            None => (name.to_string(), None),
+        };
+        let name = name.as_str();
+        // Real packs get their real loader and Minecraft version.
+        let real = [
+            ("1.21.4", LoaderKind::Fabric, "0.16.14"),
+            ("1.20.1", LoaderKind::Forge, "47.3.0"),
+            ("1.21.1", LoaderKind::Fabric, "0.16.14"),
+            ("1.21.1", LoaderKind::Fabric, "0.16.14"),
+            ("1.20.1", LoaderKind::Fabric, "0.15.11"),
+        ];
+        let (mc, kind, ver, origin) = match real.get(n).filter(|_| !real_packs.is_empty()) {
+            Some(&(m, k, v)) => (m, k, v, Origin::ModrinthPack { project_id: None, version_id: None }),
+            None => (mc, kind, ver, origin),
+        };
         let dir = root.join(name.replace(':', ""));
         std::fs::create_dir_all(dir.join("mods")).unwrap();
         let mut entries = Vec::new();
-        for (title, file, src, on) in mods.iter().take(count).cloned() {
+        if !real_mods.is_empty() {
+            let count = [12, 9, 14, 6, 10, 0][n];
+            for (k, (title, file, icon)) in real_mods.iter().skip(n * 2).take(count).enumerate() {
+                let on = k % 7 != 5;
+                let file = file.replace("{MC}", mc);
+                let disk = if on { file.clone() } else { format!("{file}.disabled") };
+                std::fs::write(dir.join("mods").join(disk), b"x").unwrap();
+                entries.push(ModEntry {
+                    file_name: file,
+                    display_name: Some(title.clone()),
+                    source: ModSource::Modrinth { project_id: title.clone(), version_id: "v".into() },
+                    enabled: on,
+                    icon_url: icon.clone(),
+                });
+            }
+        }
+        for (title, file, src, on) in mods.iter().take(if real_mods.is_empty() { count } else { 0 }).cloned() {
             let disk = if on { file.to_string() } else { format!("{file}.disabled") };
             std::fs::write(dir.join("mods").join(disk), b"x").unwrap();
             let display = (src != ModSource::Local).then(|| title.to_string());
@@ -254,7 +346,7 @@ fn seed(tmp: &std::path::Path) {
                 memory_mb: (n == 0).then_some(8192),
                 java_args: None,
                 java_path: None,
-                icon_url: (n % 3 != 2).then(|| make_icon(name)),
+                icon_url: pack_icon.clone().or_else(|| (n % 3 != 2).then(|| make_icon(name))),
                 last_played: Some(now - [7200, 90_000, 260_000, 700_000, 1_400_000, 3_000_000][n]),
                 play_time_secs: [52_000, 9_000, 130_000, 400, 7_200, 0][n],
             },
@@ -311,6 +403,63 @@ fn sample_hits() -> Vec<Hit> {
         h(Source::Modrinth, "Create: Storage", "Storage blocks that fit the Create style", "MrSterner", 1_200_000),
         h(Source::CurseForge, "Dank Storage", "Portable storage with huge stacks", "tfarecnim", 14_100_000),
     ]
+}
+
+/// Real Modrinth search results and icons, when `UNILOADER_SHOT_DATA`
+/// points at a folder with mods.json, modpacks.json, storage.json and
+/// icons/<slug>.* (see the README). Without it, sample data is used.
+struct ShotData {
+    mods: Vec<Hit>,
+    packs: Vec<Hit>,
+    storage: Vec<Hit>,
+    gallery: Option<std::path::PathBuf>,
+}
+
+fn shot_data() -> Option<ShotData> {
+    let dir = std::path::PathBuf::from(std::env::var_os("UNILOADER_SHOT_DATA")?);
+    let icon = |slug: &str| {
+        ["webp", "png", "gif", "jpg", "jpeg"]
+            .iter()
+            .map(|e| dir.join("icons").join(format!("{slug}.{e}")))
+            .find(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned())
+    };
+    let load = |name: &str| -> Option<Vec<Hit>> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(name)).ok()?).ok()?;
+        Some(
+            v["hits"]
+                .as_array()?
+                .iter()
+                .map(|h| {
+                    let s = |k: &str| h[k].as_str().unwrap_or_default().to_string();
+                    let slug = s("slug");
+                    Hit {
+                        source: Source::Modrinth,
+                        id: s("project_id"),
+                        icon_url: icon(&slug),
+                        page_url: format!("https://modrinth.com/project/{slug}"),
+                        slug,
+                        title: s("title"),
+                        summary: s("description"),
+                        author: s("author"),
+                        downloads: h["downloads"].as_u64().unwrap_or(0),
+                        categories: h["display_categories"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+                            .unwrap_or_default(),
+                        follows: h["follows"].as_u64().unwrap_or(0),
+                        updated: s("date_modified"),
+                    }
+                })
+                .collect(),
+        )
+    };
+    let gallery =
+        ["fabulously-optimized-gallery.webp", "cobblemon-fabric-gallery.webp", "better-mc-fabric-bmc2-gallery.webp"]
+            .iter()
+            .map(|n| dir.join("icons").join(n))
+            .find(|p| p.exists());
+    Some(ShotData { mods: load("mods.json")?, packs: load("modpacks.json")?, storage: load("storage.json")?, gallery })
 }
 
 fn src_is_known(title: &str) -> bool {

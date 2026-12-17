@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (2026-12-16)
+## 0.1.0 (2026-12-17)
 
 First release.
 
@@ -15,6 +15,9 @@ First release.
 - Sorting, paging and filters for category, environment, game version, loader and license.
 - Install and update mods with their required dependencies.
 
+### Install
+- One portable .exe. If you open it from inside a zip, UniLoader offers to install itself to `%LOCALAPPDATA%\Programs\UniLoader` with a Start menu shortcut, so taskbar pins keep working.
+
 ### Playing
 - Launches Minecraft itself: downloads Java from Mojang, installs Fabric, Quilt, Forge or NeoForge.
 - Microsoft sign-in in a window with Microsoft's own page (WebView2), with a sign-in code as fallback. UniLoader ships its own Azure app id, so there is nothing to set up.
@@ -26,3 +29,4 @@ First release.
 - Picture, GIF or MP4 background with opacity, blur and invert. Videos loop and pause when UniLoader isn't in focus.
 - The anvil logo in Complex or Simple style, or your own picture; the anvil and rings can be recolored separately.
 - Themes: save the whole look under a name and switch between saved looks in one click.
+- The taskbar, Alt+Tab and pinned taskbar icon follow your logo style and colors.
