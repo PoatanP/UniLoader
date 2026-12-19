@@ -177,6 +177,11 @@ impl CurseForge {
         check(resp)?.json().map_err(Into::into)
     }
 
+    /// Check that CurseForge accepts the key.
+    pub fn verify(&self) -> Result<()> {
+        self.get::<serde_json::Value>(&format!("/v1/games/{MINECRAFT_GAME_ID}"), &[]).map(|_| ())
+    }
+
     pub fn search(&self, q: &SearchQuery) -> Result<(Vec<CfMod>, u64)> {
         let mut params = vec![
             ("gameId", MINECRAFT_GAME_ID.to_string()),

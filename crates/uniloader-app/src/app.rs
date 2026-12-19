@@ -149,6 +149,8 @@ pub struct App {
     mc_versions: Vec<String>,
     versions_requested: bool,
     settings_key: String,
+    /// The last key sent to CurseForge for a check, so it's checked once.
+    cf_key_checked: Option<String>,
     settings_client_id: String,
     settings_memory: u32,
     instances_root: PathBuf,
@@ -241,6 +243,7 @@ impl App {
             mc_versions: Vec::new(),
             versions_requested: false,
             settings_key,
+            cf_key_checked: None,
             settings_client_id,
             settings_memory,
             instances_root: paths::default_instances_dir(),
@@ -850,9 +853,29 @@ impl App {
                     .on_hover_cursor(egui::CursorIcon::PointingHand),
                 None => t::nav_button(ui, Glyph::User, false, &tip),
             };
-            if r.clicked() {
+            let many = self.accounts.accounts.len() > 1;
+            if r.clicked() && !many {
                 self.settings_open = true;
                 self.settings_tab = SettingsTab::Account;
+            }
+            if many {
+                let names: Vec<(String, String)> =
+                    self.accounts.accounts.iter().map(|a| (a.name.clone(), a.uuid.clone())).collect();
+                egui::Popup::menu(&r).align(egui::RectAlign::RIGHT_END).show(|ui| {
+                    ui.label(RichText::new("Play as").color(t::FAINT()).size(12.0));
+                    for (name, uuid) in names {
+                        let on = self.accounts.active.as_deref() == Some(uuid.as_str());
+                        if ui.selectable_label(on, name).clicked() {
+                            self.accounts.active = Some(uuid);
+                            let _ = self.accounts.save();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Manage accounts…").clicked() {
+                        self.settings_open = true;
+                        self.settings_tab = SettingsTab::Account;
+                    }
+                });
             }
         });
     }
@@ -898,11 +921,8 @@ impl App {
                     ui.label(RichText::new(s).color(t::TEXT()));
                     ui.spinner();
                 } else if self.running_games > 0 {
-                    let text = if self.running_games == 1 {
-                        "Minecraft is running".to_string()
-                    } else {
-                        format!("{} instances running", self.running_games)
-                    };
+                    let n = self.running_games;
+                    let text = format!("{n} instance{} running", if n == 1 { "" } else { "s" });
                     ui.label(RichText::new(text).color(t::HEADING()));
                     dot(ui, t::BRAND());
                 } else {
@@ -2282,7 +2302,7 @@ impl App {
         t::setting_row(ui, "Default landing page", "Change the page UniLoader opens on.", |ui| {
             let cur = if self.library.prefs.default_page == "library" { "Library" } else { "Home" };
             let r = t::dropdown(ui, "Page", cur, 170.0);
-            egui::Popup::menu(&r).show(|ui| {
+            egui::Popup::menu(&r).align(egui::RectAlign::RIGHT_END).show(|ui| {
                 ui.set_min_width(160.0);
                 for (key, label) in [("home", "Home"), ("library", "Library")] {
                     if ui.selectable_label(self.library.prefs.default_page == key, label).clicked() {
@@ -3220,23 +3240,42 @@ impl App {
     }
 
     fn settings_account(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        section(ui, "Microsoft account", "Needed to play. Your sign-in stays on this PC.", |ui| {
-            match self.accounts.active().map(|a| (a.name.clone(), a.uuid.clone())) {
-                Some((name, uuid)) => {
-                    ui.horizontal(|ui| {
-                        t::tile(ui, 40.0, &name, None);
-                        ui.label(t::bold(&name, 15.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if t::secondary(ui, "Sign out", true).clicked() {
-                                self.accounts.remove(&uuid);
-                                let _ = self.accounts.save();
-                            }
-                        });
+        section(ui, "Microsoft accounts", "Needed to play. Add as many as you like and pick which one plays. Sign-ins stay on this PC.", |ui| {
+            let active = self.accounts.active.clone();
+            let list: Vec<(String, String)> =
+                self.accounts.accounts.iter().map(|a| (a.name.clone(), a.uuid.clone())).collect();
+            if list.is_empty() {
+                ui.label(RichText::new("Not signed in.").color(t::SECONDARY()));
+            }
+            let (mut switch, mut remove) = (None, None);
+            for (name, uuid) in &list {
+                let is_active = active.as_deref() == Some(uuid.as_str());
+                ui.horizontal(|ui| {
+                    t::tile(ui, 40.0, name, None);
+                    ui.vertical(|ui| {
+                        ui.label(t::bold(name, 15.0));
+                        if is_active {
+                            ui.label(RichText::new("Playing as this account").color(t::BRAND()).size(12.0));
+                        }
                     });
-                }
-                None => {
-                    ui.label(RichText::new("Not signed in.").color(t::SECONDARY()));
-                }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if t::secondary(ui, "Sign out", true).clicked() {
+                            remove = Some(uuid.clone());
+                        }
+                        if !is_active && t::secondary(ui, "Use", true).clicked() {
+                            switch = Some(uuid.clone());
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(uuid) = switch {
+                self.accounts.active = Some(uuid);
+                let _ = self.accounts.save();
+            }
+            if let Some(uuid) = remove {
+                self.accounts.remove(&uuid);
+                let _ = self.accounts.save();
             }
             ui.add_space(6.0);
             ui.add_space(6.0);
@@ -3253,7 +3292,8 @@ impl App {
                     ui.label(RichText::new("Waiting for you to finish signing in…").color(t::TEXT()));
                 });
             } else {
-                if t::primary(ui, "Sign in with Microsoft", 38.0, true).clicked() {
+                let label = if list.is_empty() { "Sign in with Microsoft" } else { "Add another account" };
+                if t::primary(ui, label, 38.0, true).clicked() {
                     self.start_sign_in(ctx, false);
                 }
                 ui.add_space(4.0);
@@ -3352,6 +3392,15 @@ impl App {
                     // Save as soon as the key is pasted or typed, not only on "Save".
                     save |= r.changed();
                     confirm |= r.lost_focus() && self.cf_key().is_some();
+                    if t::secondary(ui, "Paste", true).clicked() {
+                        if let Some(text) = clipboard_text() {
+                            self.settings_key = text;
+                            save = true;
+                            confirm = true;
+                        } else {
+                            self.error("Couldn't read the clipboard. Click the box and press Ctrl+V instead.");
+                        }
+                    }
                     if t::secondary(ui, "Save", true).clicked() {
                         save = true;
                         confirm = true;
@@ -3371,9 +3420,19 @@ impl App {
                         }
                     }
                 }
-                if confirm && self.cf_key().is_some() && !self.notices.iter().any(|n| n.text == "CurseForge key saved.")
-                {
-                    self.info("CurseForge key saved.");
+                if confirm && self.cf_key().is_some() && self.cf_key_checked != self.cf_key() {
+                    // Saved; now ask CurseForge whether the key actually works.
+                    self.cf_key_checked = self.cf_key();
+                    let key = self.cf_key().unwrap_or_default();
+                    self.jobs.spawn(ui.ctx(), "Checking your CurseForge key…", move |_| {
+                        match uniloader_core::curseforge::api::CurseForge::new(key).verify() {
+                            Ok(()) => Outcome::Info("CurseForge key saved and working.".into()),
+                            Err(e) => Outcome::Error(format!(
+                                "CurseForge key saved, but CurseForge didn't accept it ({e}). \
+                                 Copy it again from console.curseforge.com → API keys."
+                            )),
+                        }
+                    });
                 }
                 ui.label(
                     RichText::new(match self.cf_key() {
@@ -4599,6 +4658,20 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 }
 
 /// A pasted API key without surrounding spaces, quotes or line breaks.
+/// Text on the system clipboard (Windows only; elsewhere use Ctrl+V).
+fn clipboard_text() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let s = arboard::Clipboard::new().ok()?.get_text().ok()?;
+        let s = s.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 fn clean_key(k: &str) -> String {
     k.trim().trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_string()
 }
