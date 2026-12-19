@@ -511,7 +511,7 @@ impl App {
             // Go straight to the Microsoft sign-in window.
             self.settings_open = true;
             self.settings_tab = SettingsTab::Account;
-            self.start_sign_in(ctx);
+            self.start_sign_in(ctx, false);
             return;
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).ok();
@@ -3252,8 +3252,17 @@ impl App {
                     ui.hyperlink(&dc.verification_uri);
                     ui.label(RichText::new("Waiting for you to finish signing in…").color(t::TEXT()));
                 });
-            } else if t::primary(ui, "Sign in with Microsoft", 38.0, true).clicked() {
-                self.start_sign_in(ctx);
+            } else {
+                if t::primary(ui, "Sign in with Microsoft", 38.0, true).clicked() {
+                    self.start_sign_in(ctx, false);
+                }
+                ui.add_space(4.0);
+                if ui
+                    .link(RichText::new("Trouble signing in? Use a code in your browser instead").color(t::SECONDARY()).size(12.0))
+                    .clicked()
+                {
+                    self.start_sign_in(ctx, true);
+                }
             }
             ui.add_space(10.0);
             egui::CollapsingHeader::new(RichText::new("Advanced: use your own Azure app id").color(t::SECONDARY()))
@@ -3286,11 +3295,12 @@ impl App {
     /// Microsoft sign-in: a sign-in window showing Microsoft's own page, like
     /// the official launcher. Falls back to a code shown in the app when the
     /// window can't open (no WebView2, or not on Windows).
-    fn start_sign_in(&mut self, ctx: &egui::Context) {
+    fn start_sign_in(&mut self, ctx: &egui::Context, use_code: bool) {
         let client_id = self.library.client_id();
         self.jobs.spawn(ctx, "Signing in…", move |r| {
             let req = auth::begin_login(&client_id);
-            match sign_in_window(&req.url) {
+            let window = if use_code { SignInWindow::Unavailable } else { sign_in_window(&req.url) };
+            match window {
                 SignInWindow::Done(url) => {
                     r.progress("Signing in to Minecraft…".to_string());
                     return match auth::finish_login(&client_id, &req, &url) {
