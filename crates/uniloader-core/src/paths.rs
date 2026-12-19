@@ -36,3 +36,15 @@ pub fn curseforge_instance_dir_candidates() -> Vec<PathBuf> {
 pub fn find_curseforge_instance_dirs() -> Vec<PathBuf> {
     curseforge_instance_dir_candidates().into_iter().filter(|p| p.is_dir()).collect()
 }
+
+/// The CurseForge app's shared game files (versions, libraries, assets),
+/// laid out like `.minecraft`, for reuse as a download mirror.
+pub fn curseforge_install_dirs() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = curseforge_instance_dir_candidates()
+        .into_iter()
+        .filter_map(|d| d.parent().map(|p| p.join("Install")))
+        .filter(|d| d.join("libraries").is_dir())
+        .collect();
+    out.dedup();
+    out
+}

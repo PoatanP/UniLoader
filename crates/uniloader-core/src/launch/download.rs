@@ -40,6 +40,11 @@ pub fn set_mirrors(game_root: PathBuf, mirrors: Vec<PathBuf>) {
     *MIRRORS.write().unwrap() = Some((game_root, mirrors));
 }
 
+/// Other launchers' game folders registered with [`set_mirrors`].
+pub fn mirrors() -> Vec<PathBuf> {
+    MIRRORS.read().unwrap().as_ref().map(|(_, m)| m.clone()).unwrap_or_default()
+}
+
 fn copy_from_mirror(job: &Job) -> bool {
     let guard = MIRRORS.read().unwrap();
     let Some((root, mirrors)) = guard.as_ref() else { return false };

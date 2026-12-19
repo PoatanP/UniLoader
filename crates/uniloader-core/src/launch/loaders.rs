@@ -1,7 +1,7 @@
 //! Install mod loaders into the shared game root and return the version id
 //! to launch.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::version::{GameRoot, VersionJson};
@@ -90,6 +90,11 @@ fn installer_loader(
         return Ok(id);
     }
     let name = loader.kind.label();
+    // Another launcher (CurseForge, the official one) may have installed this
+    // exact loader already: reuse its files instead of running the installer.
+    if let Some(id) = reuse_installed(root, &forge_candidates(mc, loader), &super::download::mirrors()) {
+        return Ok(id);
+    }
     progress(format!("Installing {name} {}", loader.version));
     // The installer refuses to run without a launcher profile file.
     let profiles = root.dir.join("launcher_profiles.json");
@@ -116,6 +121,44 @@ fn installer_loader(
         )));
     }
     find().ok_or_else(|| Error::Other(format!("{name} installed, but its version file wasn't where expected")))
+}
+
+/// Copy a Forge/NeoForge version another launcher installed into our root,
+/// with the files its installer generated (libraries that have no download
+/// URL). Returns None unless every such file is there.
+fn reuse_installed(root: &GameRoot, ids: &[String], mirrors: &[PathBuf]) -> Option<String> {
+    for m in mirrors {
+        for id in ids {
+            let json = m.join("versions").join(id).join(format!("{id}.json"));
+            let Ok(text) = std::fs::read_to_string(&json) else { continue };
+            let Ok(v) = serde_json::from_str::<VersionJson>(&text) else { continue };
+            // Files only the installer can make, which we must copy over.
+            let generated: Vec<String> = v
+                .libraries
+                .iter()
+                .filter_map(|l| l.artifact())
+                .filter(|(_, url, _, _)| url.is_empty())
+                .map(|(path, ..)| path)
+                .collect();
+            if !generated.iter().all(|p| root.libraries().join(p).is_file() || m.join("libraries").join(p).is_file()) {
+                continue;
+            }
+            for p in &generated {
+                let to = root.libraries().join(p);
+                if !to.is_file() {
+                    if let Some(dir) = to.parent() {
+                        std::fs::create_dir_all(dir).ok()?;
+                    }
+                    std::fs::copy(m.join("libraries").join(p), &to).ok()?;
+                }
+            }
+            let dest = root.version_json_path(id);
+            std::fs::create_dir_all(dest.parent()?).ok()?;
+            std::fs::write(&dest, text).ok()?;
+            return Some(id.clone());
+        }
+    }
+    None
 }
 
 #[cfg(windows)]

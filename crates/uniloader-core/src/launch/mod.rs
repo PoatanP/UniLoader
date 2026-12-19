@@ -8,4 +8,4 @@ pub mod loaders;
 pub mod run;
 pub mod version;
 
-pub use run::{launch, LaunchOptions};
+pub use run::{launch, prepare, LaunchOptions};

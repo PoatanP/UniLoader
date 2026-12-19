@@ -374,6 +374,7 @@ impl App {
                 if self.library.add(dir.clone()) {
                     self.save_library();
                 }
+                self.prewarm(vec![inst.clone()]);
                 self.reload();
                 self.select_dir(&dir);
                 if let Some(n) = note {
@@ -397,6 +398,7 @@ impl App {
             }
             Outcome::Adopted { dirs, errors } => {
                 let n = dirs.len();
+                let new_dirs: Vec<PathBuf> = dirs.iter().map(|(_, c)| c.clone()).collect();
                 for (src, copy) in dirs {
                     // Swap an older in-place import for UniLoader's own copy.
                     self.library.forget(&src);
@@ -405,6 +407,8 @@ impl App {
                 }
                 self.save_library();
                 self.reload();
+                let fresh: Vec<Instance> = self.instances.iter().filter(|i| new_dirs.contains(&i.dir)).cloned().collect();
+                self.prewarm(fresh);
                 self.view = View::Library;
                 if n > 0 {
                     self.info(format!(
@@ -509,6 +513,7 @@ impl App {
             }
             Outcome::Sizes(a, b) => self.sizes = Some((a, b)),
             Outcome::Info(s) => self.info(s),
+            Outcome::Nothing => {}
             Outcome::Error(s) => {
                 if self.device_code.is_some() && s.contains("sign") {
                     self.device_code = None;
@@ -667,6 +672,23 @@ impl App {
     }
 
     /// Download threads and reuse of other launchers' files, from Settings.
+    /// Get new instances ready to play in the background (Java, loader,
+    /// libraries, assets), so the first Play starts right away.
+    fn prewarm(&mut self, insts: Vec<Instance>) {
+        if insts.is_empty() {
+            return;
+        }
+        let overrides = self.library.prefs.java_paths.clone();
+        self.jobs.spawn_quiet(&self.ctx, move |_| {
+            let root = GameRoot::new(paths::game_root_dir());
+            for inst in &insts {
+                // Failures are fine here: Play does the same work and reports errors.
+                let _ = launcher::prepare(inst, &root, &overrides, &|_| {});
+            }
+            Outcome::Nothing
+        });
+    }
+
     fn apply_download_prefs(&self) {
         use uniloader_core::launch::download;
         let p = &self.library.prefs;
@@ -677,6 +699,7 @@ impl App {
             if let Some(appdata) = dirs_appdata() {
                 mirrors.push(appdata.join(".minecraft"));
             }
+            mirrors.extend(paths::curseforge_install_dirs());
         }
         download::set_mirrors(paths::game_root_dir(), mirrors);
     }

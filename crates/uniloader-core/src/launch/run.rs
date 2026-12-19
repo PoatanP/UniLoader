@@ -194,37 +194,87 @@ fn substitute(s: &str, vars: &HashMap<&str, String>) -> String {
 }
 
 /// Install anything missing and start Minecraft for `inst`.
-pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) + Sync)) -> Result<Child> {
-    let root = &opts.root;
+/// Everything a launch needs on disk: Java, the loader, libraries, natives
+/// and assets. Returns (java, resolved version, classpath, natives dir,
+/// asset index id, assets dir).
+/// One preparation at a time: a background prepare and a Play click must not
+/// download the same files at once. The second one waits, then finds the
+/// work already done.
+static PREPARE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[allow(clippy::type_complexity)]
+fn prepare_files(
+    inst: &Instance,
+    root: &GameRoot,
+    java_overrides: &std::collections::BTreeMap<u32, PathBuf>,
+    progress: &(dyn Fn(String) + Sync),
+) -> Result<(PathBuf, VersionJson, Vec<PathBuf>, PathBuf, String, PathBuf)> {
+    let _one_at_a_time = match PREPARE_LOCK.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            progress("Finishing the background download…".into());
+            PREPARE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    };
     let mc = &inst.meta.minecraft_version;
     let vanilla = ensure_vanilla_client(root, mc, progress)?;
     let component = java_component(&vanilla);
     let major = vanilla.java_version.as_ref().map(|j| j.major_version).unwrap_or(8);
-    let picked = opts.java_overrides.get(&major).filter(|p| p.is_file()).cloned();
-    let (java_console, java_game) = match picked {
-        Some(p) => {
-            let console = if cfg!(windows) { p.with_file_name("java.exe") } else { p.clone() };
-            (if console.is_file() { console } else { p.clone() }, p)
-        }
-        None => {
-            java::ensure_runtime(root, &component, progress)?;
-            (java::java_exe(root, &component, true), java::java_exe(root, &component, false))
-        }
-    };
-
-    let id = loaders::ensure_loader(root, mc, &inst.meta.loader, &java_console, progress)?;
-    let v = root.resolve(&id)?;
-
-    progress("Checking libraries".into());
-    let (jobs, mut classpath, native_jars) = library_jobs(root, &v);
-    fetch_all(jobs, &|n, t| progress(format!("Downloading libraries {n}/{t}")))?;
-    classpath.push(game_jar(root, &v)?);
-
-    let natives_dir = root.dir.join("natives").join(&v.id);
-    extract_natives(&native_jars, &natives_dir)?;
-
+    let picked = java_overrides.get(&major).filter(|p| p.is_file()).cloned();
     let game_dir = inst.dir.clone();
-    let (asset_index, assets_dir) = ensure_assets(root, &v, &game_dir, progress)?;
+
+    // Game assets (thousands of small files) only need the vanilla version,
+    // so fetch them alongside Java, the loader and libraries instead of after.
+    let (prepared, assets) = std::thread::scope(|s| {
+        let assets = s.spawn(|| ensure_assets(root, &vanilla, &game_dir, &|_| {}));
+        let prepared = (|| -> Result<_> {
+            let (java_console, java_game) = match picked {
+                Some(p) => {
+                    let console = if cfg!(windows) { p.with_file_name("java.exe") } else { p.clone() };
+                    (if console.is_file() { console } else { p.clone() }, p)
+                }
+                None => {
+                    java::ensure_runtime(root, &component, progress)?;
+                    (java::java_exe(root, &component, true), java::java_exe(root, &component, false))
+                }
+            };
+            let id = loaders::ensure_loader(root, mc, &inst.meta.loader, &java_console, progress)?;
+            let v = root.resolve(&id)?;
+            progress("Checking libraries".into());
+            let (jobs, mut classpath, native_jars) = library_jobs(root, &v);
+            fetch_all(jobs, &|n, t| progress(format!("Downloading libraries {n}/{t}")))?;
+            classpath.push(game_jar(root, &v)?);
+            let natives_dir = root.dir.join("natives").join(&v.id);
+            extract_natives(&native_jars, &natives_dir)?;
+            Ok((java_game, v, classpath, natives_dir))
+        })();
+        if prepared.is_ok() && !assets.is_finished() {
+            progress("Downloading game assets".into());
+        }
+        (prepared, assets.join().unwrap_or_else(|_| Err(Error::Other("asset download crashed".into()))))
+    });
+    let (java_game, v, classpath, natives_dir) = prepared?;
+    let (asset_index, assets_dir) = assets?;
+    Ok((java_game, v, classpath, natives_dir, asset_index, assets_dir))
+}
+
+/// Download and install everything an instance needs without starting it,
+/// so the first Play is quick. Safe to call again; finished parts are skipped.
+pub fn prepare(
+    inst: &Instance,
+    root: &GameRoot,
+    java_overrides: &std::collections::BTreeMap<u32, PathBuf>,
+    progress: &(dyn Fn(String) + Sync),
+) -> Result<()> {
+    prepare_files(inst, root, java_overrides, progress).map(|_| ())
+}
+
+pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) + Sync)) -> Result<Child> {
+    let root = &opts.root;
+    let game_dir = inst.dir.clone();
+    let (java_game, v, classpath, natives_dir, asset_index, assets_dir) =
+        prepare_files(inst, root, &opts.java_overrides, progress)?;
 
     let sep = if cfg!(windows) { ";" } else { ":" };
     let cp = classpath.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(sep);
