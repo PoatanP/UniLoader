@@ -152,6 +152,10 @@ Open an [issue](https://github.com/PoatanP/UniLoader/issues/new/choose) with
 the UniLoader version (bottom of the Settings sidebar) and what happened. Never
 paste API keys or the contents of `accounts.json`.
 
+## Code signing
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See the [code signing policy](CODE_SIGNING_POLICY.md) for what's signed, who approves it, and what UniLoader sends over the network.
+
 ## License
 
 UniLoader is under the [MIT license](LICENSE).

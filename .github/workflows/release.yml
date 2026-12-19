@@ -1,7 +1,15 @@
 name: release
 
 # Push a tag like v0.1.0 to build UniLoader for Windows and publish a
-# GitHub release with the .exe and a zip.
+# GitHub release with the installer, the .exe and a zip.
+#
+# Code signing (SignPath Foundation) turns on once these repository settings
+# exist (Settings > Secrets and variables > Actions):
+#   secret   SIGNPATH_API_TOKEN
+#   variable SIGNPATH_ORGANIZATION_ID
+#   variable SIGNPATH_PROJECT_SLUG          (e.g. UniLoader)
+#   variable SIGNPATH_SIGNING_POLICY_SLUG   (e.g. release-signing)
+# Without them, releases are built unsigned exactly as before.
 on:
   push:
     tags: ["v*"]
@@ -13,6 +21,11 @@ on:
 
 permissions:
   contents: write
+  actions: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
 
 jobs:
   windows:
@@ -25,22 +38,72 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p uniloader-core
       - run: cargo build --release -p uniloader
+      - name: Stage app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory app | Out-Null
+          Copy-Item target/release/uniloader.exe app/UniLoader.exe
+
+      # 1. Sign the app itself (the installer must contain the signed exe).
+      - name: Upload unsigned app
+        if: env.SIGN == 'true'
+        id: unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: app/UniLoader.exe
+      - name: Sign app
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: app
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=$($env:TAG.TrimStart('v'))" "/DSourceExe=$((Resolve-Path app/UniLoader.exe).Path)" installer/uniloader.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      # 2. Sign the installer.
+      - name: Upload unsigned installer
+        if: env.SIGN == 'true'
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/UniLoader-Setup-*.exe
+      - name: Sign installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist
+
       - name: Package
         id: pkg
         shell: pwsh
         run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/uniloader.exe "dist/UniLoader-$tag-windows-x64.exe"
+          $tag = $env:TAG
+          Copy-Item app/UniLoader.exe "dist/UniLoader-$tag-windows-x64.exe"
           New-Item -ItemType Directory pkg | Out-Null
-          Copy-Item target/release/uniloader.exe pkg/UniLoader.exe
+          Copy-Item app/UniLoader.exe pkg/UniLoader.exe
           Copy-Item README.md, LICENSE, CHANGELOG.md pkg/
           Compress-Archive -Path pkg/* -DestinationPath "dist/UniLoader-$tag-windows-x64.zip"
-          # Installer (Inno Setup; preinstalled on some runner images).
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          & $iscc "/DAppVersion=$($tag.TrimStart('v'))" "/DSourceExe=$((Resolve-Path target/release/uniloader.exe).Path)" installer/uniloader.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           $sums = Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
           $sums | Out-File -Encoding ascii dist/SHA256SUMS.txt
           # Title and notes: .github/release-notes/<tag>.md when it exists
@@ -58,7 +121,7 @@ jobs:
           "title=$title" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ env.TAG }}
           name: ${{ steps.pkg.outputs.title }}
           body_path: notes.md
           files: dist/*
