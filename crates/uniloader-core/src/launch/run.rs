@@ -218,8 +218,7 @@ pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) 
     progress("Checking libraries".into());
     let (jobs, mut classpath, native_jars) = library_jobs(root, &v);
     fetch_all(jobs, &|n, t| progress(format!("Downloading libraries {n}/{t}")))?;
-    let jar_id = v.jar.clone().unwrap_or_else(|| v.id.clone());
-    classpath.push(root.versions().join(&jar_id).join(format!("{jar_id}.jar")));
+    classpath.push(game_jar(root, &v)?);
 
     let natives_dir = root.dir.join("natives").join(&v.id);
     extract_natives(&native_jars, &natives_dir)?;
@@ -287,4 +286,29 @@ pub fn launch(inst: &Instance, opts: &LaunchOptions, progress: &(dyn Fn(String) 
     cmd.args(&args).current_dir(&game_dir).stdout(Stdio::from(log)).stderr(Stdio::from(log2));
     loaders::hide_console(&mut cmd);
     cmd.spawn().at(&java_bin)
+}
+
+/// The Minecraft jar for the classpath, named after the version being
+/// launched (like the official launcher does). Forge and NeoForge list
+/// `${version_name}.jar` in `-DignoreList` so the vanilla jar stays off the
+/// module path; under its vanilla name (`1.21.1.jar`) it would be loaded as a
+/// second `minecraft` module and the game fails with a ResolutionException.
+fn game_jar(root: &GameRoot, v: &VersionJson) -> Result<PathBuf> {
+    let jar_id = v.jar.clone().unwrap_or_else(|| v.id.clone());
+    let src = root.versions().join(&jar_id).join(format!("{jar_id}.jar"));
+    if jar_id == v.id {
+        return Ok(src);
+    }
+    let dest = root.versions().join(&v.id).join(format!("{}.jar", v.id));
+    let stale = match (std::fs::metadata(&src), std::fs::metadata(&dest)) {
+        (Ok(a), Ok(b)) => a.len() != b.len(),
+        _ => true,
+    };
+    if stale {
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir).at(dir)?;
+        }
+        std::fs::copy(&src, &dest).at(&dest)?;
+    }
+    Ok(dest)
 }
