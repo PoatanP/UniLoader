@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 (2026-12-19)
+
+### Fixed
+- Forge and NeoForge packs could still crash at start with "Modules minecraft and _1._21._1 export package…". UniLoader now leaves the plain Minecraft jar off the classpath for these loaders, since they load their own patched copy.
+
 ## 0.2.0 (2026-12-19)
 
 ### New

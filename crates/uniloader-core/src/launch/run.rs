@@ -244,7 +244,13 @@ fn prepare_files(
             progress("Checking libraries".into());
             let (jobs, mut classpath, native_jars) = library_jobs(root, &v);
             fetch_all(jobs, &|n, t| progress(format!("Downloading libraries {n}/{t}")))?;
-            classpath.push(game_jar(root, &v)?);
+            // Modern Forge/NeoForge (BootstrapLauncher) load their own patched
+            // Minecraft; the vanilla jar on the classpath only becomes a second
+            // "minecraft" module and crashes the game, so leave it out.
+            let bootstrap = v.main_class.as_deref().is_some_and(|m| m.starts_with("cpw.mods.bootstraplauncher"));
+            if !bootstrap {
+                classpath.push(game_jar(root, &v)?);
+            }
             let natives_dir = root.dir.join("natives").join(&v.id);
             extract_natives(&native_jars, &natives_dir)?;
             Ok((java_game, v, classpath, natives_dir))
