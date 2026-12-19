@@ -21,17 +21,16 @@
 
 ## Download
 
-Get `UniLoader-vX.Y.Z-windows-x64.exe` from the
+Get **`UniLoader-Setup-X.Y.Z.exe`** from the
 [latest release](https://github.com/PoatanP/UniLoader/releases/latest) and run
-it. There is no installer: it's one portable executable (a `.zip` with the
-readme and license is there too). `SHA256SUMS.txt` lists the checksums.
-Keep the .exe in a permanent folder before pinning it. If you open it straight
-from inside a zip, Windows runs a temporary copy, so UniLoader offers to install
-itself to `%LOCALAPPDATA%\Programs\UniLoader` with a Start menu shortcut.
+it. It installs UniLoader for your user (no admin prompt) with a Start menu
+entry and an uninstaller. Prefer no install? The same release has the portable
+`UniLoader-vX.Y.Z-windows-x64.exe` (and a `.zip`); keep it in a permanent folder.
+`SHA256SUMS.txt` lists the checksums.
 
 - **Needs:** Windows 10 or 11, 64-bit. The Microsoft sign-in window uses Edge
   WebView2, which Windows 10 and 11 already include.
-- **SmartScreen:** the .exe isn't code-signed yet, so Windows may show
+- **SmartScreen:** UniLoader isn't code-signed yet, so Windows may show
   "Windows protected your PC" the first time. Click **More info → Run anyway**.
 - **Your data** lives in `%APPDATA%\UniLoader` (library, settings, themes,
   accounts, shared game files). Imported CurseForge and Modrinth instances stay

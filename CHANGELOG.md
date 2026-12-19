@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 (2026-12-19)
+
+### New
+- **Installer.** `UniLoader-Setup-0.2.0.exe` installs UniLoader for your user (no admin prompt) with a Start menu entry, an optional desktop shortcut and an uninstaller.
+- **Multiple accounts.** Sign in with as many Microsoft accounts as you like, pick which one plays in Settings → Account, or switch from the avatar in the sidebar.
+- **Your own copy of imported packs.** Importing from CurseForge or the Modrinth App now copies the instance into UniLoader, so it keeps working even if the other app removes its files.
+- **Faster first launch.** New and imported instances get Java, the loader, libraries and game assets ready in the background. Assets download alongside everything else, and Forge/NeoForge installs from the CurseForge app or the official launcher are reused instead of reinstalled.
+- "Trouble signing in? Use a code in your browser instead" sign-in option.
+
+### Fixed
+- Forge and NeoForge packs crashed at start with "Modules minecraft and _1._21._1 export package…".
+- Pasting the CurseForge API key did nothing. There's now also a Paste button, and the key is checked with CurseForge when saved.
+- The top bar counts running games ("1 instance running", "2 instances running").
+- Microsoft sign-in works (UniLoader is approved by Mojang). An email typed into the advanced app id box no longer breaks sign-in.
+- Links in the app open in your browser.
+
 ## 0.1.0 (2026-12-17)
 
 First release.

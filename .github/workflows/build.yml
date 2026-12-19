@@ -15,7 +15,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p uniloader-core
       - run: cargo build --release -p uniloader
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$ver" "/DSourceExe=$((Resolve-Path target/release/uniloader.exe).Path)" installer/uniloader.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
       - uses: actions/upload-artifact@v4
         with:
           name: uniloader-windows
           path: target/release/uniloader.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uniloader-setup
+          path: dist/*.exe
