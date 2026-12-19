@@ -408,7 +408,7 @@ impl Library {
         self.msa_client_id
             .as_deref()
             .map(str::trim)
-            .filter(|c| !c.is_empty())
+            .filter(|c| is_app_id(c))
             .unwrap_or(crate::launch::auth::DEFAULT_CLIENT_ID)
             .to_string()
     }
@@ -512,5 +512,24 @@ mod theme_tests {
         let back: Prefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back.saved_themes, p.saved_themes);
         assert_eq!(back.next_theme_id(), 2);
+    }
+}
+
+/// An Azure application (client) id: a GUID like
+/// `cb1f9fae-2719-45a7-a232-88dd8010cf59`. Anything else (an email, a name)
+/// is ignored so a mistyped override can't break sign-in.
+pub fn is_app_id(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+#[cfg(test)]
+mod app_id_tests {
+    #[test]
+    fn only_guids_count_as_app_ids() {
+        assert!(super::is_app_id("cb1f9fae-2719-45a7-a232-88dd8010cf59"));
+        assert!(!super::is_app_id("someone@gmail.com"));
+        assert!(!super::is_app_id(""));
     }
 }

@@ -3277,8 +3277,15 @@ impl App {
                         );
                         if t::secondary(ui, "Save", true).clicked() {
                             let c = self.settings_client_id.trim().to_string();
-                            self.library.msa_client_id = (!c.is_empty()).then_some(c);
-                            self.save_library();
+                            if c.is_empty() || uniloader_core::instance::is_app_id(&c) {
+                                self.library.msa_client_id = (!c.is_empty()).then_some(c);
+                                self.save_library();
+                            } else {
+                                self.settings_client_id.clear();
+                                self.library.msa_client_id = None;
+                                self.save_library();
+                                self.info("That isn't an Azure app id (it looks like 00000000-0000-0000-0000-000000000000). Using UniLoader's built-in one.");
+                            }
                         }
                     });
                     ui.label(
