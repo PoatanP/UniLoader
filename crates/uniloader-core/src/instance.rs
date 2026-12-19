@@ -209,6 +209,9 @@ pub struct Library {
     /// uses UniLoader's built-in id.
     #[serde(default)]
     pub msa_client_id: Option<String>,
+    /// Instances copied in from another app: original folder -> UniLoader's copy.
+    #[serde(default)]
+    pub imported_from: std::collections::BTreeMap<PathBuf, PathBuf>,
     #[serde(default)]
     pub default_memory_mb: Option<u32>,
     #[serde(default)]
@@ -531,5 +534,83 @@ mod app_id_tests {
         assert!(super::is_app_id("cb1f9fae-2719-45a7-a232-88dd8010cf59"));
         assert!(!super::is_app_id("someone@gmail.com"));
         assert!(!super::is_app_id(""));
+    }
+}
+
+/// Folders not worth copying when importing an instance from another app.
+const SKIP_ON_COPY: &[&str] = &["logs", "crash-reports", ".cache", "debug"];
+
+/// Copy another app's instance folder into UniLoader's own instances folder,
+/// so it keeps working even if that app deletes or moves its files.
+/// `progress(done, total)` counts bytes. Returns the new folder.
+pub fn copy_instance_folder(src: &Path, name: &str, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
+    let root = crate::paths::default_instances_dir();
+    std::fs::create_dir_all(&root).at(&root)?;
+    let base: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " -_.()".contains(c) { c } else { '_' })
+        .collect::<String>()
+        .trim()
+        .trim_end_matches('.')
+        .to_string();
+    let base = if base.is_empty() { "Imported".to_string() } else { base };
+    let mut dest = root.join(&base);
+    let mut n = 2;
+    while dest.exists() {
+        dest = root.join(format!("{base} ({n})"));
+        n += 1;
+    }
+    let skip = |e: &walkdir::DirEntry| {
+        e.depth() == 1 && e.file_type().is_dir() && SKIP_ON_COPY.iter().any(|s| e.file_name() == *s)
+    };
+    let files: Vec<walkdir::DirEntry> = walkdir::WalkDir::new(src)
+        .into_iter()
+        .filter_entry(|e| !skip(e))
+        .filter_map(|e| e.ok())
+        .collect();
+    let total: u64 = files.iter().filter(|e| e.file_type().is_file()).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
+    let mut done = 0u64;
+    let result = (|| -> Result<()> {
+        for e in &files {
+            let rel = e.path().strip_prefix(src).unwrap_or(e.path());
+            let to = dest.join(rel);
+            if e.file_type().is_dir() {
+                std::fs::create_dir_all(&to).at(&to)?;
+            } else if e.file_type().is_file() {
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).at(parent)?;
+                }
+                done += std::fs::copy(e.path(), &to).at(&to)?;
+                progress(done, total);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(e);
+    }
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod copy_tests {
+    #[test]
+    fn copies_everything_but_logs() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(src.path().join("mods")).unwrap();
+        std::fs::create_dir_all(src.path().join("logs")).unwrap();
+        std::fs::write(src.path().join("mods/a.jar"), b"jar").unwrap();
+        std::fs::write(src.path().join("logs/latest.log"), b"log").unwrap();
+        std::fs::write(src.path().join("options.txt"), b"x").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::env::set_var("UNILOADER_DATA_DIR", data.path());
+        let dest = super::copy_instance_folder(src.path(), "My: Pack", &|_, _| {}).unwrap();
+        assert!(dest.starts_with(data.path()));
+        assert!(dest.join("mods/a.jar").is_file());
+        assert!(dest.join("options.txt").is_file());
+        assert!(!dest.join("logs").exists());
+        let again = super::copy_instance_folder(src.path(), "My: Pack", &|_, _| {}).unwrap();
+        assert_ne!(dest, again);
     }
 }

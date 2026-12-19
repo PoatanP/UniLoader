@@ -55,14 +55,11 @@ Real Modrinth mods and modpacks, shown in a few of the looks you can give UniLoa
 
 ## What it does
 
-- **Keeps your existing CurseForge setup.** "Import from CurseForge" adopts the
-  instance folders made by the CurseForge app *in place*. It only adds a
-  `uniloader.json` next to `minecraftinstance.json`; nothing is moved or
-  deleted, and the CurseForge app keeps working with the same folders.
-- **Keeps your Modrinth App instances too.** Settings → Import (or Library →
-  Import → Modrinth App instances) reads the Modrinth App's instance list
-  (`%APPDATA%\ModrinthApp\app.db`, read-only, from a temporary copy) and adopts
-  those folders in place, with their icon, memory setting and play time. Your
+- **Brings your CurseForge and Modrinth packs over.** "Import from CurseForge"
+  and "Modrinth App instances" copy each instance (mods, configs, saves, icon,
+  memory setting and play time) into UniLoader's own folder. The original apps
+  keep working untouched, and UniLoader doesn't depend on their files. The
+  Modrinth App's list is read from a temporary copy of its database; your
   Modrinth sign-in is never read.
 - **One catalogue, two sources.** Browse modpacks, mods, resource packs, data
   packs and shaders from CurseForge and Modrinth together, with sorting

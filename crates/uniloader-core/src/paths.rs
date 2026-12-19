@@ -2,6 +2,9 @@ use std::path::PathBuf;
 
 /// Where UniLoader keeps its own config and library index.
 pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("UNILOADER_DATA_DIR") {
+        return PathBuf::from(d);
+    }
     dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("UniLoader")
 }
 

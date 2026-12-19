@@ -397,16 +397,20 @@ impl App {
             }
             Outcome::Adopted { dirs, errors } => {
                 let n = dirs.len();
-                let mut added = 0;
-                for d in dirs {
-                    if self.library.add(d) {
-                        added += 1;
-                    }
+                for (src, copy) in dirs {
+                    // Swap an older in-place import for UniLoader's own copy.
+                    self.library.forget(&src);
+                    self.library.add(copy.clone());
+                    self.library.imported_from.insert(src, copy);
                 }
                 self.save_library();
                 self.reload();
                 self.view = View::Library;
-                self.info(format!("Imported {added} instance(s) ({n} found). Your files stayed where they were."));
+                if n > 0 {
+                    self.info(format!(
+                        "Imported {n} instance(s). UniLoader keeps its own copy, so they work even if the other app removes its files."
+                    ));
+                }
                 for e in errors {
                     self.error(e);
                 }
@@ -487,7 +491,13 @@ impl App {
                 self.info(format!("Java {major} installed."));
             }
             Outcome::ModrinthProfiles(p) => {
-                let known: HashSet<PathBuf> = self.library.instance_dirs.iter().cloned().collect();
+                let known: HashSet<PathBuf> = self
+                    .library
+                    .instance_dirs
+                    .iter()
+                    .chain(self.library.imported_from.keys())
+                    .cloned()
+                    .collect();
                 self.mr_profiles = Some(
                     p.into_iter()
                         .map(|p| {
@@ -678,12 +688,25 @@ impl App {
             let mut errors = Vec::new();
             for (i, p) in profiles.iter().enumerate() {
                 r.progress(format!("Importing {} ({}/{})", p.name, i + 1, profiles.len()));
-                match app_import::adopt(p) {
-                    Ok(mut inst) => {
+                let copied = copy_with_progress(r, &p.dir, &p.name).and_then(|copy| {
+                    let mut p2 = p.clone();
+                    // Keep the icon with the instance, not in Modrinth's cache.
+                    if let Some(icon) = p.icon.as_ref().filter(|i| i.is_file()) {
+                        let ext = icon.extension().and_then(|e| e.to_str()).unwrap_or("png");
+                        let to = copy.join(format!("icon.{ext}"));
+                        if std::fs::copy(icon, &to).is_ok() {
+                            p2.icon = Some(to);
+                        }
+                    }
+                    p2.dir = copy.clone();
+                    app_import::adopt(&p2).map_err(|e| e.to_string()).map(|inst| (copy, inst))
+                });
+                match copied {
+                    Ok((copy, mut inst)) => {
                         // Link the jars to Modrinth/CurseForge so they get names, icons and updates.
                         let _ = catalog::identify_local_mods(&mut inst, key.as_deref());
                         catalog::fetch_metadata(&mut inst, key.as_deref());
-                        ok.push(p.dir.clone());
+                        ok.push((p.dir.clone(), copy));
                     }
                     Err(e) => errors.push(format!("Couldn't import {}: {e}", p.name)),
                 }
@@ -713,7 +736,7 @@ impl App {
             .into_iter()
             .map(|d| {
                 let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let already = self.library.instance_dirs.contains(&d);
+                let already = self.library.imported_from.contains_key(&d);
                 (d, name, !already)
             })
             .collect();
@@ -1021,7 +1044,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.label(t::bold("Get started", 18.0));
                     ui.label(
-                        "Bring in your CurseForge instances, or create a new one. Your files stay where they are.",
+                        "Bring in your CurseForge instances, or create a new one. UniLoader copies them, so the originals stay untouched.",
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -3643,10 +3666,14 @@ impl App {
                 let mut errors = Vec::new();
                 for (i, d) in dirs.iter().enumerate() {
                     r.progress(format!("Importing {}/{}", i + 1, dirs.len()));
-                    match instance_import::adopt(d) {
-                        Ok(mut inst) => {
+                    let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let copied = copy_with_progress(r, d, &name).and_then(|copy| {
+                        instance_import::adopt(&copy).map_err(|e| e.to_string()).map(|inst| (copy, inst))
+                    });
+                    match copied {
+                        Ok((copy, mut inst)) => {
                             catalog::fetch_metadata(&mut inst, key.as_deref());
-                            ok.push(d.clone())
+                            ok.push((d.clone(), copy))
                         }
                         Err(e) => errors.push(format!("Couldn't import {}: {e}", d.display())),
                     }
@@ -3659,6 +3686,19 @@ impl App {
             self.cf_import = None;
         }
     }
+}
+
+/// Copy another app's instance into UniLoader, reporting progress in MB.
+fn copy_with_progress(r: &crate::jobs::Reporter, src: &std::path::Path, name: &str) -> Result<PathBuf, String> {
+    let last = std::cell::Cell::new(0u64);
+    uniloader_core::instance::copy_instance_folder(src, name, &|done, total| {
+        let mb = done / 1_000_000;
+        if mb != last.get() {
+            last.set(mb);
+            r.progress(format!("Copying {name}: {mb} / {} MB", total / 1_000_000));
+        }
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn section(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {

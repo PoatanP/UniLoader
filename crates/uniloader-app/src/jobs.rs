@@ -29,8 +29,9 @@ pub enum Outcome {
     /// Popular modpacks for the Home page.
     HomePacks(Vec<uniloader_core::catalog::Hit>),
     Versions(Vec<String>),
+    /// Instances copied into UniLoader: (original folder, UniLoader's copy).
     Adopted {
-        dirs: Vec<PathBuf>,
+        dirs: Vec<(PathBuf, PathBuf)>,
         errors: Vec<String>,
     },
     Updates {
